@@ -90,6 +90,7 @@ const ID_BTN_RESET_SIZE: i32 = 1010;
 const ID_CHK_SUMMON: i32 = 1011;
 const ID_CHK_SUMMON_CLEAR: i32 = 1012;
 const ID_CHK_DBL_CLEAR: i32 = 1013;
+const ID_CHK_TEXT_COPY_SAVE: i32 = 1014;
 
 const ID_CHK_AI: i32 = 1020;
 const ID_CMB_AI_PRESET: i32 = 1021;
@@ -108,6 +109,7 @@ const ID_EDT_MAX_CHARS: i32 = 1041;
 const ID_CMB_WORD_ORDER: i32 = 1042;
 const ID_CMB_VERB_FORM: i32 = 1043;
 const ID_CHK_SNIP_SUB_WIN: i32 = 1045;
+const ID_CHK_SNIP_COPY_SAVE: i32 = 1046;
 
 const ID_HK_SNIP_CAPTURE: i32 = 1050;
 const ID_HK_SNIP_PIN: i32 = 1051;
@@ -287,7 +289,7 @@ pub fn page_cards_logical(page_idx: usize) -> Vec<(i32, i32, i32, i32)> {
             (SET_PAD_L, 14, SET_CONT_W, 174),
             (SET_PAD_L, 202, SET_CONT_W, 114),
         ],
-        2 => vec![(SET_PAD_L, 14, SET_CONT_W, 174)],
+        2 => vec![(SET_PAD_L, 14, SET_CONT_W, 212)],
         3 => vec![
             (SET_PAD_L, 14, SET_CONT_W, 142),
             (SET_PAD_L, 168, SET_CONT_W, 146),
@@ -301,8 +303,8 @@ pub fn page_cards_logical(page_idx: usize) -> Vec<(i32, i32, i32, i32)> {
         5..=7 => vec![(SET_PAD_L, 8, SET_CONT_W, 76)],
         8 => vec![
             (SET_PAD_L, 12, SET_CONT_W, 148),
-            (SET_PAD_L, 168, SET_CONT_W, 106),
-            (SET_PAD_L, 282, SET_CONT_W, 244),
+            (SET_PAD_L, 168, SET_CONT_W, 140),
+            (SET_PAD_L, 316, SET_CONT_W, 244),
         ],
         9 => vec![(SET_PAD_L, 12, SET_CONT_W, 436)],
         10 => vec![(SET_PAD_L, 14, SET_CONT_W, 150)],
@@ -377,6 +379,7 @@ struct SettingsUiState {
     chk_summon: HWND,
     chk_summon_clear: HWND,
     chk_dbl_clear: HWND,
+    chk_text_copy_save: HWND,
 
     chk_ai: HWND,
     cmb_ai_preset: HWND,
@@ -400,6 +403,7 @@ struct SettingsUiState {
     lbl_naming_preview_2: HWND,
 
     chk_snip_sub_win: HWND,
+    chk_snip_copy_save: HWND,
     edt_snip_dir: HWND,
     lbl_snip_hk_status: [HWND; 3],
     lbl_hk_status: [HWND; 7],
@@ -1398,6 +1402,8 @@ pub fn load_settings_into_ui(cfg: &AppSettings) {
             (s.chk_ai, cfg.ai_enabled),
             (s.chk_baidu, cfg.baidu_enabled),
             (s.chk_snip_sub_win, cfg.snip_sub_window),
+            (s.chk_snip_copy_save, cfg.snip_copy_auto_save),
+            (s.chk_text_copy_save, cfg.text_copy_auto_save),
         ];
         for (h, v) in chk_handles {
             set_chk(&mut s.ctrls, h, v);
@@ -1538,6 +1544,8 @@ pub fn collect_settings_from_ui(base: &mut AppSettings) {
             is_chk(s.chk_snip_sub_win),
             s.cmb_word_order,
             s.cmb_verb_form,
+            is_chk(s.chk_text_copy_save),
+            is_chk(s.chk_snip_copy_save),
         )
     });
 
@@ -1577,6 +1585,8 @@ pub fn collect_settings_from_ui(base: &mut AppSettings) {
         base.snip_save_dir = snip_dir;
     }
     base.snip_sub_window = snap.25;
+    base.text_copy_auto_save = snap.28;
+    base.snip_copy_auto_save = snap.29;
     let cache_dir = get_window_text(snap.19).trim().to_string();
     if !cache_dir.is_empty() {
         base.cache_dir = cache_dir;
@@ -2687,7 +2697,8 @@ unsafe fn handle_page_command(_page_hwnd: HWND, wp: WPARAM, _lp: LPARAM) {
 
     match id {
         ID_CHK_TOP | ID_CHK_CLOSE_EXIT | ID_CHK_AUTO_START | ID_CHK_AUTO_HIDE | ID_CHK_SUMMON
-        | ID_CHK_SUMMON_CLEAR | ID_CHK_DBL_CLEAR | ID_CHK_AI | ID_CHK_BAIDU | ID_CHK_SNIP_SUB_WIN => {
+        | ID_CHK_SUMMON_CLEAR | ID_CHK_DBL_CLEAR | ID_CHK_AI | ID_CHK_BAIDU | ID_CHK_SNIP_SUB_WIN
+        | ID_CHK_TEXT_COPY_SAVE | ID_CHK_SNIP_COPY_SAVE => {
             if id == ID_CHK_SNIP_SUB_WIN {
                 let val = SET_UI.with(|st| {
                     let s = st.borrow();
@@ -3651,7 +3662,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
 
     // ---- Page 2: 常规 - 行为 ----
     let mut p2 = PageBuilder::new(pages[2], 2, sc, is_dark, hwnd_tip);
-    p2.sec_title("召唤与输入行为", 26);
+    p2.sec_title("召唤、输入与复制行为", 26);
     let chk_summon = p2.chk(
         "热键召唤窗口时出现在鼠标旁边",
         ID_CHK_SUMMON,
@@ -3675,6 +3686,14 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         136,
         INNER_W,
         Some("开启：双击输入区清空内容；关闭：双击直接按命名规则生成并复制变量名"),
+    );
+    let chk_text_copy_save = p2.chk(
+        "复制文本时自动保存到 copied.txt",
+        ID_CHK_TEXT_COPY_SAVE,
+        cx,
+        174,
+        INNER_W,
+        Some("命名复制、截图译文/原文复制时，自动追加到 缓存目录\\copied.txt（带时间戳）；缓存目录在「存储」页设置"),
     );
     p2.flush();
 
@@ -4093,7 +4112,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         INNER_W - 196,
         28,
         0,
-        Some("按 Ctrl+Shift+S 时截图将直接保存到此目录"),
+        Some("Ctrl+Shift+S 快速保存与「复制图片自动保存」都存到此目录"),
     );
     p8.btn(
         "选择目录",
@@ -4113,19 +4132,27 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         28,
         BtnKind::Normal,
     );
-    p8.sec_title("截屏选项与操作说明", 292);
+    let chk_snip_copy_save = p8.chk(
+        "复制图片时自动保存 PNG 到该目录",
+        ID_CHK_SNIP_COPY_SAVE,
+        cx,
+        266,
+        INNER_W,
+        Some("截图「完成」复制、贴图/结果窗「复制图片」、划字空白处单击复制整图时，自动按时间戳命名保存 PNG；同秒多次复制自动加序号"),
+    );
+    p8.sec_title("截屏选项与操作说明", 326);
     let chk_snip_sub_win = p8.chk(
         "自动识别窗口子分区（顶部工具栏/分区与整窗切换）",
         ID_CHK_SNIP_SUB_WIN,
         cx,
-        318,
+        352,
         INNER_W,
         Some("启用后截屏可自动识别窗口内部工具栏与各子分区，随时可通过滚轮或Tab键切换整窗；取消勾选则只选取大窗口"),
     );
     p8.static_txt(
         "• 截屏选区：自动识窗、8向调框、放大镜取色（单按 C 复制色值）",
         cx,
-        344,
+        378,
         INNER_W,
         20,
         true,
@@ -4134,7 +4161,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
     p8.static_txt(
         "• 快捷操作：滚轮或Tab切换整窗与分区、Ctrl+C复制、Ctrl+S保存",
         cx,
-        364,
+        398,
         INNER_W,
         20,
         true,
@@ -4143,7 +4170,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
     p8.static_txt(
         "• 标注工具：框/圆/线/箭头/画笔/荧光笔/序号/文字/马赛克/模糊",
         cx,
-        384,
+        418,
         INNER_W,
         20,
         true,
@@ -4152,7 +4179,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
     p8.static_txt(
         "• 屏幕贴图：支持图文贴图、多图置顶、滚轮缩放与透明度调节",
         cx,
-        404,
+        438,
         INNER_W,
         20,
         true,
@@ -4162,7 +4189,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         "立即截屏 (F1)",
         ID_BTN_TRY_CAPTURE,
         cx,
-        438,
+        472,
         200,
         32,
         BtnKind::Primary,
@@ -4171,7 +4198,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         "剪贴板贴图 (F3)",
         ID_BTN_TRY_PIN,
         cx + 214,
-        438,
+        472,
         200,
         32,
         BtnKind::Normal,
@@ -4180,7 +4207,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         "直接截图翻译",
         ID_BTN_TRY_SNIP,
         cx,
-        478,
+        512,
         200,
         32,
         BtnKind::Normal,
@@ -4189,7 +4216,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         "关闭所有贴图",
         ID_BTN_CLOSE_PINS,
         cx + 214,
-        478,
+        512,
         200,
         32,
         BtnKind::Danger,
@@ -4320,6 +4347,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         s.chk_summon = chk_summon;
         s.chk_summon_clear = chk_summon_clear;
         s.chk_dbl_clear = chk_dbl_clear;
+        s.chk_text_copy_save = chk_text_copy_save;
         s.chk_ai = chk_ai;
         s.cmb_ai_preset = cmb_ai_preset;
         s.edt_ai_url = edt_ai_url;
@@ -4338,6 +4366,7 @@ unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: 
         s.lbl_naming_preview_1 = lbl_naming_preview_1;
         s.lbl_naming_preview_2 = lbl_naming_preview_2;
         s.chk_snip_sub_win = chk_snip_sub_win;
+        s.chk_snip_copy_save = chk_snip_copy_save;
         s.edt_snip_dir = edt_snip_dir;
         s.lbl_snip_hk_status = lbl_snip_hk_status;
         s.lbl_hk_status = lbl_hk_status;

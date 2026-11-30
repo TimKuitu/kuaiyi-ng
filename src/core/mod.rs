@@ -10,6 +10,7 @@ pub mod ai;
 pub mod baidu;
 pub mod bing;
 pub mod cfg;
+pub mod copylog;
 pub mod fmt;
 pub mod hist;
 pub mod http;

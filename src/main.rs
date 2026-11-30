@@ -327,6 +327,8 @@ fn sync_snip_cfg_from_rt() {
         pin_mods: rt.set.hk_pin.0,
         pin_vk: rt.set.hk_pin.1,
         sub_window: rt.set.snip_sub_window,
+        copy_auto_save: rt.set.snip_copy_auto_save,
+        text_auto_save: rt.set.text_copy_auto_save,
     }) {
         update_snip_cfg(cfg);
     }
@@ -440,6 +442,8 @@ fn perform_naming_copy(from_result: bool) {
         res_ok,
         hwnd_main,
         copy_hk,
+        text_auto_save,
+        cache_dir,
     )) = with_rt(|rt| {
         (
             rt.set.word_fmt,
@@ -452,6 +456,8 @@ fn perform_naming_copy(from_result: bool) {
             rt.result_valid,
             rt.hwnd_main,
             rt.set.hk_copy,
+            rt.set.text_copy_auto_save,
+            rt.set.cache_dir.clone(),
         )
     })
     else {
@@ -492,7 +498,16 @@ fn perform_naming_copy(from_result: bool) {
     if r.ok {
         set_clipboard_text(&r.name);
         set_result_text(&r.name);
-        flash_main_hint(hwnd_main, &format!("已复制命名：{}", r.name));
+        let mut hint = format!("已复制命名：{}", r.name);
+        // 复制文本自动保存：追加到 缓存目录\copied.txt，失败不影响复制本身
+        if text_auto_save {
+            if kuaiyi_ng::core::copylog::append_copied_text(&cache_dir, &r.name) {
+                hint.push_str("（已自动保存）");
+            } else {
+                hint.push_str("（自动保存失败）");
+            }
+        }
+        flash_main_hint(hwnd_main, &hint);
         log_write("命名", &format!("复制标识符 {}", r.name));
     } else {
         let hint = if r.reason.is_empty() {

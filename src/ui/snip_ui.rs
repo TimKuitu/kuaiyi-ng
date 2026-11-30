@@ -87,6 +87,8 @@ pub struct SnipCfg {
     pub pin_mods: i32,
     pub pin_vk: i32,
     pub sub_window: bool,
+    pub copy_auto_save: bool,
+    pub text_auto_save: bool,
 }
 
 impl Default for SnipCfg {
@@ -104,6 +106,8 @@ impl Default for SnipCfg {
             pin_mods: 0,
             pin_vk: 0,
             sub_window: true,
+            copy_auto_save: false,
+            text_auto_save: false,
         }
     }
 }
@@ -2891,6 +2895,66 @@ fn notify_mgr_hint(msg: &str) {
     notify_main_hint(hwnd_main, msg);
 }
 
+/// 时间戳 PNG 文件名主干（快速保存与复制自动保存共用）：KuaiYiNG_YYYYMMDD_HHMMSS
+fn png_timestamp_stem() -> String {
+    unsafe {
+        let mut st = zeroed();
+        crate::core::win32::GetLocalTime(&mut st);
+        format!(
+            "KuaiYiNG_{:04}{:02}{:02}_{:02}{:02}{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        )
+    }
+}
+
+/// 复制图片时自动保存 PNG（设置「复制图片自动保存」开关，存到截图保存目录）。
+/// 返回提示后缀：未启用→空串；成功→「，已自动保存」；失败→「，自动保存失败」。
+/// 文件名与快速保存一致；同秒多次复制追加 _2/_3 序号避免覆盖。
+fn auto_save_copied_image(bgra: &[u8], w: i32, h: i32) -> String {
+    let (enabled, dir) = SNIP_MGR.with(|m| {
+        let c = &m.borrow().cfg;
+        (c.copy_auto_save, c.save_dir.clone())
+    });
+    if !enabled {
+        return String::new();
+    }
+    if dir.trim().is_empty() || w <= 0 || h <= 0 || bgra.is_empty() {
+        return "，自动保存失败".to_string();
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let stem = png_timestamp_stem();
+    let mut path = PathBuf::from(&dir).join(format!("{stem}.png"));
+    let mut n = 2;
+    while path.exists() {
+        path = PathBuf::from(&dir).join(format!("{stem}_{n}.png"));
+        n += 1;
+    }
+    if save_bgra_as_png(&path, bgra, w, h) {
+        log_write("截图", &format!("复制自动保存 {}", path.display()));
+        "，已自动保存".to_string()
+    } else {
+        log_write("截图", &format!("复制自动保存失败 {}", path.display()));
+        "，自动保存失败".to_string()
+    }
+}
+
+/// 复制文本时自动追加（设置「复制文本自动保存」开关，存到 缓存目录\copied.txt）。
+/// 返回提示后缀，语义同 auto_save_copied_image。
+fn auto_save_copied_text(text: &str) -> String {
+    let (enabled, dir) = SNIP_MGR.with(|m| {
+        let c = &m.borrow().cfg;
+        (c.text_auto_save, c.cache_dir.clone())
+    });
+    if !enabled {
+        return String::new();
+    }
+    if crate::core::copylog::append_copied_text(&dir, text) {
+        "，已自动保存".to_string()
+    } else {
+        "，自动保存失败".to_string()
+    }
+}
+
 fn finish_selection_action(action: i32) {
     unsafe { take_and_commit_inline_text_edit() };
     let (cw, ch, sx, sy, flat_bgra, cfg) = SNIP_MGR.with(|m| {
@@ -2923,18 +2987,12 @@ fn finish_selection_action(action: i32) {
     match action {
         BTN_COPY => {
             if set_clipboard_bgra(&flat_bgra, cw, ch) {
-                notify_main_hint(cfg.hwnd_main, "（已复制截图）");
+                let suffix = auto_save_copied_image(&flat_bgra, cw, ch);
+                notify_main_hint(cfg.hwnd_main, &format!("（已复制截图{suffix}）"));
             }
         }
         BTN_SAVE => {
-            let now = unsafe {
-                let mut st = zeroed();
-                crate::core::win32::GetLocalTime(&mut st);
-                format!(
-                    "KuaiYiNG_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
-                    st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
-                )
-            };
+            let now = format!("{}.png", png_timestamp_stem());
             let quick_save = (unsafe { GetAsyncKeyState(VK_SHIFT) } as u16 & 0x8000) != 0;
             let save_path = if quick_save && !cfg.save_dir.is_empty() {
                 let _ = std::fs::create_dir_all(&cfg.save_dir);
@@ -5173,11 +5231,14 @@ fn result_copy(hwnd: HWND) {
     });
     if !has_zh && !show_orig && !zh.is_empty() {
         set_clipboard_text(&zh);
-        show_toast(hwnd, "已复制译文", Tone::Info);
+        let suffix = auto_save_copied_text(&zh);
+        show_toast(hwnd, &format!("已复制译文{suffix}"), Tone::Info);
         return;
     }
     if set_clipboard_bgra(&bgra, w, h) {
-        show_toast(hwnd, if show_orig { "已复制原图" } else { "已复制图片" }, Tone::Info);
+        let suffix = auto_save_copied_image(&bgra, w, h);
+        let tag = if show_orig { "已复制原图" } else { "已复制图片" };
+        show_toast(hwnd, &format!("{tag}{suffix}"), Tone::Info);
     }
 }
 
@@ -5350,14 +5411,16 @@ unsafe extern "system" fn result_wnd_proc(
                         let t = SNIP_MGR.with(|m| m.borrow().result.zh_text.clone());
                         set_clipboard_text(&t);
                         if !t.is_empty() {
-                            notify_mgr_hint("（已复制译文）");
+                            let suffix = auto_save_copied_text(&t);
+                            notify_mgr_hint(&format!("（已复制译文{suffix}）"));
                         }
                     }
                     2 => {
                         let t = SNIP_MGR.with(|m| m.borrow().result.en_text.clone());
                         set_clipboard_text(&t);
                         if !t.is_empty() {
-                            notify_mgr_hint("（已复制原文）");
+                            let suffix = auto_save_copied_text(&t);
+                            notify_mgr_hint(&format!("（已复制原文{suffix}）"));
                         }
                     }
                     3 => {
@@ -5371,7 +5434,8 @@ unsafe extern "system" fn result_wnd_proc(
                             (r.img_w, r.img_h, b)
                         });
                         if set_clipboard_bgra(&bg, w, h) {
-                            notify_mgr_hint("（已复制图片）");
+                            let suffix = auto_save_copied_image(&bg, w, h);
+                            notify_mgr_hint(&format!("（已复制图片{suffix}）"));
                         }
                     }
                     4 => {
@@ -6326,16 +6390,18 @@ fn result_finish_selection(hwnd: HWND) {
     });
     if blank || text.is_empty() {
         if set_clipboard_bgra(&bgra, w, h) {
-            show_toast(hwnd, "已复制图片", Tone::Info);
+            let suffix = auto_save_copied_image(&bgra, w, h);
+            show_toast(hwnd, &format!("已复制图片{suffix}"), Tone::Info);
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return;
     }
     set_clipboard_text(&text);
+    let suffix = auto_save_copied_text(&text);
     let preview: String = text.chars().take(90).collect();
     let tag = if is_zh { "已复制译文" } else { "已复制原文" };
     let scr = unsafe { client_rect_to_screen(hwnd, win_rc) };
-    show_bubble(scr, vec![preview, tag.to_string()], Tone::Info);
+    show_bubble(scr, vec![preview, format!("{tag}{suffix}")], Tone::Info);
     unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
@@ -6482,17 +6548,19 @@ fn pin_finish_selection(hwnd: HWND) {
         });
         if let Some(bgra) = img {
             if set_clipboard_bgra(&bgra, img_w, img_h) {
-                show_toast(hwnd, "已复制图片", Tone::Info);
+                let suffix = auto_save_copied_image(&bgra, img_w, img_h);
+                show_toast(hwnd, &format!("已复制图片{suffix}"), Tone::Info);
             }
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return;
     }
     set_clipboard_text(&text);
+    let suffix = auto_save_copied_text(&text);
     let preview: String = text.chars().take(90).collect();
     let tag = if is_zh { "已复制译文" } else { "已复制原文" };
     let scr = unsafe { client_rect_to_screen(hwnd, win_rc) };
-    show_bubble(scr, vec![preview, tag.to_string()], Tone::Info);
+    show_bubble(scr, vec![preview, format!("{tag}{suffix}")], Tone::Info);
     unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
@@ -6544,9 +6612,10 @@ pub fn handle_sel_trans_message(lp: LPARAM) {
     let src: String = payload.src.chars().take(90).collect();
     let zh: String = payload.zh.chars().take(90).collect();
     set_clipboard_text(&payload.zh);
+    let suffix = auto_save_copied_text(&payload.zh);
     show_bubble(
         scr,
-        vec![src, zh, "已复制译文".to_string()],
+        vec![src, zh, format!("已复制译文{suffix}")],
         Tone::Info,
     );
 }
@@ -6779,7 +6848,8 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LP
                         });
                         set_clipboard_text(&zh);
                         if !zh.is_empty() {
-                            notify_mgr_hint("（已复制译文）");
+                            let suffix = auto_save_copied_text(&zh);
+                            notify_mgr_hint(&format!("（已复制译文{suffix}）"));
                         }
                     }
                     3 => {
@@ -6795,7 +6865,8 @@ unsafe extern "system" fn pin_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LP
                         });
                         if let Some((w, h, b)) = data {
                             if set_clipboard_bgra(&b, w, h) {
-                                notify_mgr_hint("（已复制贴图）");
+                                let suffix = auto_save_copied_image(&b, w, h);
+                                notify_mgr_hint(&format!("（已复制贴图{suffix}）"));
                             }
                         }
                     }
@@ -7718,6 +7789,63 @@ mod tests {
         // 没有译图时即使 show_zh 也退回英文
         let (fallback, _) = sel_text_from(&lines, &blocks, true, false, &[0]);
         assert_eq!(fallback, "Open");
+    }
+
+    #[test]
+    fn test_copy_auto_save_image_and_text() {
+        let dir = std::env::temp_dir().join("ky_snip_copy_save_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let save_dir = dir.join("shots");
+        let cache_dir = dir.join("cache");
+        let sd = save_dir.to_string_lossy().into_owned();
+        let cd = cache_dir.to_string_lossy().into_owned();
+
+        // 开关关闭：不产生文件、不附加提示后缀
+        SNIP_MGR.with(|m| {
+            let mut mgr = m.borrow_mut();
+            mgr.cfg.save_dir = sd.clone();
+            mgr.cfg.cache_dir = cd.clone();
+            mgr.cfg.copy_auto_save = false;
+            mgr.cfg.text_auto_save = false;
+        });
+        let bgra = vec![0x80u8; 2 * 2 * 4];
+        assert_eq!(auto_save_copied_image(&bgra, 2, 2), "");
+        assert_eq!(auto_save_copied_text("dataRcvd"), "");
+        assert!(!save_dir.exists());
+        assert!(!cache_dir.exists());
+
+        // 开关打开：PNG 落盘，两次复制产生两个不重名文件（同秒自动加 _2）
+        SNIP_MGR.with(|m| {
+            let mut mgr = m.borrow_mut();
+            mgr.cfg.copy_auto_save = true;
+            mgr.cfg.text_auto_save = true;
+        });
+        assert_eq!(auto_save_copied_image(&bgra, 2, 2), "，已自动保存");
+        assert_eq!(auto_save_copied_image(&bgra, 2, 2), "，已自动保存");
+        let mut pngs: Vec<String> = std::fs::read_dir(&save_dir)
+            .expect("read save_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        pngs.sort();
+        pngs.dedup();
+        assert_eq!(pngs.len(), 2);
+        assert!(pngs.iter().all(|n| n.starts_with("KuaiYiNG_") && n.ends_with(".png")));
+
+        // 文本追加到 缓存目录\copied.txt
+        assert_eq!(auto_save_copied_text("dataRcvd"), "，已自动保存");
+        let txt = std::fs::read_to_string(cache_dir.join("copied.txt")).expect("read copied.txt");
+        assert!(txt.contains("] dataRcvd\n"));
+
+        // 非法尺寸：提示失败但不 panic
+        assert_eq!(auto_save_copied_image(&bgra, 0, 2), "，自动保存失败");
+
+        SNIP_MGR.with(|m| {
+            let mut mgr = m.borrow_mut();
+            mgr.cfg.copy_auto_save = false;
+            mgr.cfg.text_auto_save = false;
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }
