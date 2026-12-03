@@ -12,7 +12,7 @@ use crate::core::log::log_write;
 use crate::core::str_util::{has_cjk, urlencode};
 use crate::core::win32::{GetTickCount, GetTickCount64};
 use crate::core::{
-    last_error, set_engine, set_error, FY_CHAIN_NO_DICT, FY_CHAIN_PREFER_BAIDU, FY_EN2ZH, FY_ZH2EN,
+    set_engine, set_error, FY_CHAIN_NO_DICT, FY_CHAIN_PREFER_BAIDU, FY_EN2ZH, FY_ZH2EN,
 };
 use std::sync::{LazyLock, Mutex};
 
@@ -437,7 +437,8 @@ where
         ),
     );
 
-    let mut notes = String::new();
+    // 兜底提示只记失败的引擎名，完整报错走 last_error() 进 run.log
+    let mut failed_engines: Vec<&str> = Vec::new();
     set_engine("");
 
     let order = if prefer_bd { [1, 2, 0] } else { [0, 1, 2] };
@@ -449,7 +450,7 @@ where
                 log_write("链路", &format!("AI 成功 {}字节", res.len()));
                 return Some(res);
             }
-            notes.push_str(&format!("AI：{}；", last_error()));
+            failed_engines.push("AI");
         } else if kind == 1 && has_bd {
             log_write("链路", "百度 请求中");
             if let Some(res) =
@@ -459,7 +460,7 @@ where
                 log_write("链路", &format!("百度 成功 {}字节", res.len()));
                 return Some(res);
             }
-            notes.push_str(&format!("百度：{}；", last_error()));
+            failed_engines.push("百度");
         } else if kind == 2 {
             log_write(
                 "链路",
@@ -471,13 +472,14 @@ where
             );
             if let Some(res) = bing_fn(utf8_text, mode, no_dict) {
                 set_engine("必应");
-                if !prefer_bd && !notes.is_empty() {
-                    let clean_notes = notes.strip_suffix('；').unwrap_or(&notes);
-                    return Some(format!("（{clean_notes}。已用必应翻译）\n{res}"));
+                if !prefer_bd && !failed_engines.is_empty() {
+                    return Some(format!(
+                        "（{}不可用，已用必应翻译）\n{res}",
+                        failed_engines.join("、")
+                    ));
                 }
                 return Some(res);
             }
-            notes.push_str(&format!("必应：{}；", last_error()));
         }
     }
 
@@ -582,7 +584,7 @@ mod tests {
         assert_eq!(last_engine(), "百度");
         bd_handle.join().expect("join baidu");
 
-        // 2. Mock AI(401) + Mock 百度(52003) 均失败，回退至 stub 必应并收集错误前缀
+        // 2. Mock AI(401) + Mock 百度(52003) 均失败，回退至 stub 必应，前缀只标不可用引擎
         let ai_listener = TcpListener::bind("127.0.0.1:0").expect("bind ai");
         let ai_port = ai_listener.local_addr().expect("ai addr").port();
         let ai_handle = thread::spawn(move || {
@@ -615,9 +617,7 @@ mod tests {
         .expect("fallback result");
 
         assert_eq!(last_engine(), "必应");
-        assert!(res2.starts_with(
-            "（AI：API 密钥无效（401）；百度：百度接口：密钥或 AppID 无效。已用必应翻译）\n你好"
-        ));
+        assert!(res2.starts_with("（AI、百度不可用，已用必应翻译）\n你好"));
 
         ai_handle.join().expect("join ai");
         bd_fail_handle.join().expect("join bd fail");
