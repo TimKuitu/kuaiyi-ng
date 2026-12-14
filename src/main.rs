@@ -2,17 +2,20 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-use kuaiyi_ng::core::bing::translate_chain;
 use kuaiyi_ng::core::cfg::Config;
 use kuaiyi_ng::core::hist::History;
 use kuaiyi_ng::core::log::{log_install_crash_filter, log_open, log_write};
 use kuaiyi_ng::core::str_util::{has_cjk, utf8_to_wide};
+mod app;
+use app::{TransJobResult, TranslationState};
 use kuaiyi_ng::core::update::{check_update, download_update};
-use kuaiyi_ng::core::{last_engine, last_error, FY_AUTO, FY_FMT_SNAKE};
+use kuaiyi_ng::core::{FY_AUTO, FY_FMT_SNAKE};
 use kuaiyi_ng::naming_reducer::{
-    load_custom_abbreviations, load_custom_ignore, load_custom_preferred,
-    reduce_name_with_options, NameKind, NamingOptions, NamingStyle, VerbForm, WordOrder,
+    load_custom_abbreviations, load_custom_ignore, load_custom_preferred, reduce_name_with_options,
+    NameKind, NamingOptions, NamingStyle, VerbForm, WordOrder,
 };
+use kuaiyi_ng::runtime::{self, Key};
+use kuaiyi_ng::ui::dispatch;
 use kuaiyi_ng::ui::modern_main::{
     create_modern_main_window, focus_and_select_input, get_input_text, get_result_text,
     handle_main_ui_message, hotkey_hint_str, relayout_main_controls, set_input_text,
@@ -28,9 +31,9 @@ use kuaiyi_ng::ui::modern_settings::{
     WM_SET_APPLY_SETTINGS, WM_SET_CHECK_UPDATE, WM_SET_RESET_HOTKEYS, WM_SET_SNIP_CMD,
 };
 use kuaiyi_ng::ui::snip_ui::{
-    close_all_pins, create_pin_from_clipboard, handle_pin_done_message, handle_pin_lines_message,
-    handle_sel_trans_message, handle_snip_done_message,
-    has_active_pins, start_snip_capture, start_snip_translate, update_snip_cfg, SnipCfg,
+    capture_allowed, close_all_pins, create_pin_from_clipboard, handle_pin_done_message,
+    handle_pin_lines_message, handle_sel_trans_message, handle_snip_done_message, has_active_pins,
+    start_snip_capture, start_snip_translate, update_snip_cfg, SnipCfg,
 };
 use kuaiyi_ng::ui::win32_ui::{
     init_ui_libraries, load_app_icon, set_clipboard_text, shell_open, shutdown_gdiplus,
@@ -53,8 +56,7 @@ use kuaiyi_ng::ui::{
     HK_COPY, HK_HIST_DOWN, HK_HIST_UP, HK_PIN, HK_SNIP, HK_TOGGLE, KIND_NAMES, STYLE_CODES,
     STYLE_NAMES, WM_APP_COPY_NAMING, WM_APP_DOWNLOAD, WM_APP_FLASH_HINT, WM_APP_HIDE_MAIN,
     WM_APP_OPEN_SETTINGS, WM_APP_PIN_DONE, WM_APP_PIN_LINES, WM_APP_POPUP_SELECT, WM_APP_SEL_TRANS,
-    WM_APP_SHOW_MAIN, WM_APP_SNIP_DONE,
-    WM_APP_TRANSLATED, WM_APP_TRAY, WM_APP_UPDATE,
+    WM_APP_SHOW_MAIN, WM_APP_SNIP_DONE, WM_APP_TRANSLATED, WM_APP_TRAY, WM_APP_UPDATE,
 };
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
@@ -67,6 +69,7 @@ use std::thread;
 const TIMER_TEST_TRANS_START: UINT_PTR = 65;
 const TIMER_TEST_TRANS_TIMEOUT: UINT_PTR = 69;
 const TIMER_TEST_SETTINGS: UINT_PTR = 68;
+const TIMER_CAPTURE_POLICY: UINT_PTR = 71;
 const TIMER_HINT_RESET: UINT_PTR = 70;
 
 struct AppRuntime {
@@ -77,12 +80,14 @@ struct AppRuntime {
     set: AppSettings,
     hwnd_main: HWND,
     hwnd_set: HWND,
+    creating_settings: bool,
+    hotkey_ok: [bool; 7],
+    capture_active: bool,
     tray_added: bool,
     single_mutex: HANDLE,
 
     hist_idx: isize,
-    translating: bool,
-    trans_seq: usize,
+    translation: TranslationState,
     last_to_en: bool,
     result_valid: bool,
     exiting: bool,
@@ -92,17 +97,16 @@ struct AppRuntime {
     checking_update: bool,
 }
 
-thread_local! {
-    static APP_RT: RefCell<Option<AppRuntime>> = const { RefCell::new(None) };
+impl AppRuntime {
+    fn persist_settings(&mut self) {
+        if let Err(e) = self.set.save_to_cfg(&mut self.cfg) {
+            log_write("配置", &format!("写入失败：{e}"));
+        }
+    }
 }
 
-struct TransJobResult {
-    seq: usize,
-    text_out: Option<String>,
-    err: String,
-    engine: String,
-    to_en: bool,
-    input_trimmed: String,
+thread_local! {
+    static APP_RT: RefCell<Option<AppRuntime>> = const { RefCell::new(None) };
 }
 
 struct UpdateCheckPayload {
@@ -259,13 +263,24 @@ fn remove_tray_icon() {
 
 /// 注册 7 路全局热键并同步状态至设置页
 fn register_all_hotkeys() {
-    let Some((hwnd, set)) = with_rt(|rt| (rt.hwnd_main, rt.set.clone())) else {
+    refresh_hotkeys(true);
+}
+fn refresh_hotkeys(all: bool) {
+    let Some((hwnd, set, mut ok)) = with_rt(|rt| (rt.hwnd_main, rt.set.clone(), rt.hotkey_ok))
+    else {
         return;
     };
     if hwnd.is_null() {
         return;
     }
-    let mut ok = [true; 7];
+    let active = set.capture.allowed();
+    unsafe {
+        if set.capture.watching() {
+            SetTimer(hwnd, TIMER_CAPTURE_POLICY, 250, null());
+        } else {
+            KillTimer(hwnd, TIMER_CAPTURE_POLICY);
+        }
+    }
     let ids = [
         HK_TOGGLE,
         HK_HIST_UP,
@@ -276,7 +291,15 @@ fn register_all_hotkeys() {
         HK_PIN,
     ];
     for (i, &id) in ids.iter().enumerate() {
+        let capture = matches!(id, HK_CAPTURE | HK_SNIP);
+        if !all && !capture {
+            continue;
+        }
         unsafe { UnregisterHotKey(hwnd, id) };
+        if capture && !active {
+            ok[i] = true;
+            continue;
+        }
         let (m, vk) = set.hotkey_at(i);
         if vk > 0 {
             let win_m = orig_to_win(m) | MOD_NOREPEAT;
@@ -286,49 +309,80 @@ fn register_all_hotkeys() {
             ok[i] = true;
         }
     }
-    update_hotkey_status_ui(&ok);
+    if with_rt(|rt| {
+        rt.hotkey_ok = ok;
+        rt.capture_active = active;
+        !rt.hwnd_set.is_null()
+    })
+    .unwrap_or(false)
+    {
+        update_hotkey_status_ui(&ok, active);
+    }
+}
+
+/// 创建控件会同步回调窗口过程，不能跨越创建过程持有 APP_RT 借用。
+fn ensure_settings() -> Option<HWND> {
+    let ready = with_rt(|rt| rt.hwnd_set)?;
+    if !ready.is_null() {
+        return Some(ready);
+    }
+    let (main, dir, settings, ok) = with_rt(|rt| {
+        if rt.creating_settings || rt.exiting {
+            return None;
+        }
+        rt.creating_settings = true;
+        Some((
+            rt.hwnd_main,
+            rt.app_dir.clone(),
+            rt.set.clone(),
+            rt.hotkey_ok,
+        ))
+    })??;
+    let start = std::time::Instant::now();
+    let hwnd = create_settings_window(main, &dir, &settings, settings.resolved_dark());
+    with_rt(|rt| {
+        rt.creating_settings = false;
+        rt.hwnd_set = hwnd;
+    });
+    if hwnd.is_null() {
+        log_write("设置", "创建窗口失败");
+        flash_main_hint(main, "设置窗口创建失败，请重试");
+        return None;
+    }
+    update_hotkey_status_ui(&ok, capture_allowed());
+    log_write(
+        "设置",
+        &format!("窗口创建完成 elapsed_us={}", start.elapsed().as_micros()),
+    );
+    Some(hwnd)
+}
+
+fn show_settings(tab: Option<usize>) {
+    if ensure_settings().is_some() {
+        open_settings_window(tab);
+    }
 }
 
 fn sync_snip_cfg_from_rt() {
-    if let Some(cfg) = with_rt(|rt| SnipCfg {
-        hwnd_main: rt.hwnd_main as isize,
-        ai_url: if rt.set.ai_enabled {
-            rt.set.ai_url.clone()
-        } else {
-            String::new()
-        },
-        ai_key: if rt.set.ai_enabled {
-            rt.set.ai_key.clone()
-        } else {
-            String::new()
-        },
-        ai_model: if rt.set.ai_enabled {
-            rt.set.ai_model.clone()
-        } else {
-            String::new()
-        },
-        baidu_appid: if rt.set.baidu_enabled {
-            rt.set.baidu_appid.clone()
-        } else {
-            String::new()
-        },
-        baidu_secret: if rt.set.baidu_enabled {
-            rt.set.baidu_key.clone()
-        } else {
-            String::new()
-        },
-        baidu_url: if rt.set.baidu_enabled {
-            rt.set.baidu_url.clone()
-        } else {
-            String::new()
-        },
-        cache_dir: rt.set.cache_dir.clone(),
-        save_dir: rt.set.snip_save_dir.clone(),
-        pin_mods: rt.set.hk_pin.0,
-        pin_vk: rt.set.hk_pin.1,
-        sub_window: rt.set.snip_sub_window,
-        copy_auto_save: rt.set.snip_copy_auto_save,
-        text_auto_save: rt.set.text_copy_auto_save,
+    if let Some(cfg) = with_rt(|rt| {
+        let t = rt.set.translator();
+        SnipCfg {
+            hwnd_main: rt.hwnd_main as isize,
+            ai_url: t.ai_url.into(),
+            ai_key: t.ai_key.into(),
+            ai_model: t.ai_model.into(),
+            baidu_appid: t.baidu_appid.into(),
+            baidu_secret: t.baidu_secret.into(),
+            baidu_url: t.baidu_url.into(),
+            cache_dir: rt.set.cache_dir.clone(),
+            save_dir: rt.set.snip_save_dir.clone(),
+            pin_mods: rt.set.hk_pin.0,
+            pin_vk: rt.set.hk_pin.1,
+            capture: rt.set.capture,
+            sub_window: rt.set.snip_sub_window,
+            copy_auto_save: rt.set.snip_copy_auto_save,
+            text_auto_save: rt.set.text_copy_auto_save,
+        }
     }) {
         update_snip_cfg(cfg);
     }
@@ -342,11 +396,9 @@ fn do_translate(mode: i32) {
         return;
     }
 
-    let Some((hwnd_main, seq, set)) = with_rt(|rt| {
-        rt.translating = true;
-        rt.trans_seq += 1;
-        (rt.hwnd_main, rt.trans_seq, rt.set.clone())
-    }) else {
+    let Some((hwnd_main, seq, set)) =
+        with_rt(|rt| (rt.hwnd_main, rt.translation.start(), rt.set.clone()))
+    else {
         return;
     };
 
@@ -366,56 +418,25 @@ fn do_translate(mode: i32) {
     };
 
     let hwnd_raw = hwnd_main as usize;
-    thread::spawn(move || {
-        let ai_url = if set.ai_enabled {
-            set.ai_url.as_str()
-        } else {
-            ""
-        };
-        let ai_key = if set.ai_enabled {
-            set.ai_key.as_str()
-        } else {
-            ""
-        };
-        let ai_model = if set.ai_enabled {
-            set.ai_model.as_str()
-        } else {
-            ""
-        };
-        let b_id = if set.baidu_enabled {
-            set.baidu_appid.as_str()
-        } else {
-            ""
-        };
-        let b_sec = if set.baidu_enabled {
-            set.baidu_key.as_str()
-        } else {
-            ""
-        };
-        let b_url = if set.baidu_enabled {
-            set.baidu_url.as_str()
-        } else {
-            ""
-        };
-
-        let text_out =
-            translate_chain(&trimmed, mode, ai_url, ai_key, ai_model, b_id, b_sec, b_url);
-        let err = if text_out.is_none() {
-            last_error()
-        } else {
-            String::new()
-        };
-        let engine = last_engine();
-        let payload = Box::into_raw(Box::new(TransJobResult {
-            seq,
-            text_out,
-            err,
-            engine,
-            to_en,
-            input_trimmed: trimmed,
-        }));
-        unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_TRANSLATED, 0, payload as LPARAM) };
-    });
+    if !runtime::submit(Key::Main, move |token| {
+        let result = set.translator().translate_task(&trimmed, mode, 0, &token);
+        dispatch::post_task(
+            token,
+            hwnd_raw,
+            WM_APP_TRANSLATED,
+            0,
+            TransJobResult {
+                seq,
+                result,
+                to_en,
+                input_trimmed: trimmed,
+            },
+        );
+    }) {
+        with_rt(|rt| rt.translation.finish(seq));
+        set_main_translating(false);
+        set_result_text("翻译任务已满，请稍后重试");
+    }
 }
 
 /// 在主窗口提示栏临时显示状态消息，2.8 秒后自动恢复默认提示
@@ -566,8 +587,7 @@ fn trigger_check_update(quiet: bool) {
     let wp_flag = if quiet { 1usize } else { 0usize };
     thread::spawn(move || {
         let res = check_update(APP_VERSION);
-        let payload = Box::into_raw(Box::new(UpdateCheckPayload { res }));
-        unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_UPDATE, wp_flag, payload as LPARAM) };
+        dispatch::post(hwnd_raw, WM_APP_UPDATE, wp_flag, UpdateCheckPayload { res });
     });
 }
 
@@ -592,9 +612,15 @@ fn show_tray_context_menu(hwnd: HWND) {
             MF_STRING,
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        add(2, "区域截屏", MF_STRING);
+        let flags = MF_STRING
+            | if capture_allowed() {
+                0
+            } else {
+                kuaiyi_ng::ui::win32_ui::MF_GRAYED
+            };
+        add(2, "区域截屏", flags);
         add(3, "剪贴板贴图", MF_STRING);
-        add(4, "直接截图翻译 (Ctrl+Alt+D)", MF_STRING);
+        add(4, "直接截图翻译", flags);
         if has_active_pins() {
             add(5, "关闭所有贴图", MF_STRING);
         }
@@ -629,11 +655,14 @@ fn show_tray_context_menu(hwnd: HWND) {
             3 => create_pin_from_clipboard(),
             4 => start_snip_translate(),
             5 => close_all_pins(),
-            6 => open_settings_window(None),
+            6 => show_settings(None),
             7 => {
                 PostMessageW(hwnd, WM_MAIN_CMD_TOPMOST, 0, 0);
             }
-            8 => trigger_check_update(false),
+            8 => {
+                ensure_settings();
+                trigger_check_update(false);
+            }
             9 => quit_app(),
             _ => {}
         }
@@ -702,6 +731,7 @@ fn apply_general_and_trans_settings() {
         Some(s) => s,
         None => return,
     };
+    let old_capture = cfg_copy.capture;
     let old_cache = cfg_copy.cache_dir.clone();
     let old_auto_start = cfg_copy.auto_start;
     let old_auto_hide = cfg_copy.auto_hide;
@@ -724,7 +754,7 @@ fn apply_general_and_trans_settings() {
     let hk_hint = hotkey_hint_str(cfg_copy.hk_copy.0, cfg_copy.hk_copy.1);
     set_main_title_and_hint(None, Some(&hk_hint));
 
-    with_rt(|rt| {
+    let saved = with_rt(|rt| {
         rt.set = cfg_copy.clone();
         if need_hist_reopen {
             if let Some(h) = History::open(&rt.set.cache_dir) {
@@ -732,11 +762,16 @@ fn apply_general_and_trans_settings() {
                 rt.hist_idx = -1;
             }
         }
-        if let Err(e) = rt.set.save_to_cfg(&mut rt.cfg) {
-            log_write("配置", &format!("保存设置失败: {e}"));
-        }
+        rt.set.save_to_cfg(&mut rt.cfg)
     });
+    if let Some(Err(e)) = saved {
+        log_write("配置", &format!("保存设置失败：{e}"));
+        show_settings_toast(&format!("仅本次生效，保存失败：{e}"), false);
+    }
     sync_snip_cfg_from_rt();
+    if old_capture != cfg_copy.capture {
+        refresh_hotkeys(false);
+    }
 }
 
 unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -767,12 +802,14 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
         WM_MAIN_CMD_TOPMOST => {
             let new_top = with_rt(|rt| {
                 rt.set.topmost = !rt.set.topmost;
-                let _ = rt.set.save_to_cfg(&mut rt.cfg);
+                rt.persist_settings();
                 rt.set.topmost
             })
             .unwrap_or(false);
             set_main_topmost(new_top);
-            if let Some(s) = with_rt(|rt| rt.set.clone()) {
+            if let Some(s) =
+                with_rt(|rt| (!rt.hwnd_set.is_null()).then(|| rt.set.clone())).flatten()
+            {
                 load_settings_into_ui(&s);
             }
             0
@@ -780,13 +817,9 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
         WM_MAIN_CMD_TRANSLATE => {
             let mode = wp as i32;
             let is_trans_btn = lp == 1;
-            let was_translating = with_rt(|rt| rt.translating).unwrap_or(false);
-            if is_trans_btn && was_translating {
-                with_rt(|rt| {
-                    rt.translating = false;
-                    rt.trans_seq += 1;
-                });
+            if is_trans_btn && with_rt(|rt| rt.translation.cancel()).unwrap_or(false) {
                 set_main_translating(false);
+                runtime::cancel(Key::Main);
                 set_result_text("已取消翻译");
             } else {
                 do_translate(mode);
@@ -798,7 +831,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             if let Some(&code) = STYLE_CODES.get(idx) {
                 with_rt(|rt| {
                     rt.set.word_fmt = code;
-                    let _ = rt.set.save_to_cfg(&mut rt.cfg);
+                    rt.persist_settings();
                 });
                 set_main_naming_selection(
                     idx,
@@ -812,7 +845,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             if idx < KIND_NAMES.len() {
                 with_rt(|rt| {
                     rt.set.name_kind = idx as i32;
-                    let _ = rt.set.save_to_cfg(&mut rt.cfg);
+                    rt.persist_settings();
                 });
                 let sidx = with_rt(|rt| {
                     if rt.set.word_fmt == FY_FMT_SNAKE {
@@ -841,7 +874,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             0
         }
         WM_APP_OPEN_SETTINGS => {
-            open_settings_window(None);
+            show_settings(None);
             0
         }
         WM_APP_SHOW_MAIN => {
@@ -857,20 +890,12 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             0
         }
         WM_APP_TRANSLATED => {
-            if lp != 0 {
-                let res = Box::from_raw(lp as *mut TransJobResult);
-                let accepted = with_rt(|rt| {
-                    if res.seq != rt.trans_seq {
-                        return false;
-                    }
-                    rt.translating = false;
-                    true
-                })
-                .unwrap_or(false);
-                if accepted {
+            if let Some(res) = dispatch::take_task::<TransJobResult>(msg, wp, lp) {
+                if with_rt(|rt| rt.translation.finish(res.seq)).unwrap_or(false) {
                     set_main_translating(false);
-                    match res.text_out {
-                        Some(out) => {
+                    match res.result {
+                        Ok(translation) => {
+                            let out = translation.display_text();
                             set_result_text(&out);
                             let test_mode = with_rt(|rt| {
                                 rt.last_to_en = res.to_en;
@@ -884,7 +909,11 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                             .unwrap_or(false);
                             log_write(
                                 "翻译",
-                                &format!("完成 引擎={} 结果{}字节", res.engine, out.len()),
+                                &format!(
+                                    "完成 引擎={} 结果{}字节",
+                                    translation.engine.name(),
+                                    out.len()
+                                ),
                             );
                             if test_mode {
                                 if let Some(dir) = with_rt(|rt| rt.app_dir.clone()) {
@@ -893,12 +922,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                                 quit_app();
                             }
                         }
-                        None => {
-                            let err = if res.err.is_empty() {
-                                "翻译失败（请检查网络或接口配置）".to_string()
-                            } else {
-                                res.err
-                            };
+                        Err(err) => {
                             set_result_text(&err);
                             let test_mode = with_rt(|rt| {
                                 rt.result_valid = false;
@@ -935,15 +959,13 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             0
         }
         WM_APP_FLASH_HINT => {
-            if lp != 0 {
-                let msg = Box::from_raw(lp as *mut String);
+            if let Some(msg) = dispatch::take::<String>(msg, wp, lp) {
                 flash_main_hint(hwnd, &msg);
             }
             0
         }
         WM_APP_UPDATE => {
-            if lp != 0 {
-                let payload = Box::from_raw(lp as *mut UpdateCheckPayload);
+            if let Some(payload) = dispatch::take::<UpdateCheckPayload>(msg, wp, lp) {
                 let quiet = wp != 0;
                 with_rt(|rt| rt.checking_update = false);
                 match payload.res {
@@ -972,18 +994,12 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                                 let hwnd_raw = hwnd as usize;
                                 thread::spawn(move || {
                                     let res = download_update(&url, &dest, None);
-                                    let p = Box::into_raw(Box::new(UpdateDownloadPayload {
-                                        dest,
-                                        res,
-                                    }));
-                                    unsafe {
-                                        PostMessageW(
-                                            hwnd_raw as HWND,
-                                            WM_APP_DOWNLOAD,
-                                            0,
-                                            p as LPARAM,
-                                        )
-                                    };
+                                    dispatch::post(
+                                        hwnd_raw,
+                                        WM_APP_DOWNLOAD,
+                                        0,
+                                        UpdateDownloadPayload { dest, res },
+                                    );
                                 });
                             }
                         } else if !quiet {
@@ -1005,8 +1021,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             0
         }
         WM_APP_DOWNLOAD => {
-            if lp != 0 {
-                let payload = Box::from_raw(lp as *mut UpdateDownloadPayload);
+            if let Some(payload) = dispatch::take::<UpdateDownloadPayload>(msg, wp, lp) {
                 match payload.res {
                     Ok(()) => {
                         set_about_update_status("安装包已下载，正在启动安装...", false);
@@ -1086,7 +1101,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                         with_rt(|rt| {
                             rt.set.win_w = nw;
                             rt.set.win_h = nh;
-                            let _ = rt.set.save_to_cfg(&mut rt.cfg);
+                            rt.persist_settings();
                         });
                         if let Some(s2) = with_rt(|rt| rt.set.clone()) {
                             load_settings_into_ui(&s2);
@@ -1108,7 +1123,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                         with_rt(|rt| {
                             rt.set.win_w = def_w;
                             rt.set.win_h = def_h;
-                            let _ = rt.set.save_to_cfg(&mut rt.cfg);
+                            rt.persist_settings();
                         });
                         if let Some(s2) = with_rt(|rt| rt.set.clone()) {
                             load_settings_into_ui(&s2);
@@ -1147,7 +1162,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                 rt.set.hk_snip = DEF_SNIP;
                 rt.set.hk_capture = DEF_CAPTURE;
                 rt.set.hk_pin = DEF_PIN;
-                let _ = rt.set.save_to_cfg(&mut rt.cfg);
+                rt.persist_settings();
             });
             if let Some(s) = with_rt(|rt| rt.set.clone()) {
                 load_settings_into_ui(&s);
@@ -1163,6 +1178,10 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             0
         }
         WM_SET_SNIP_CMD => {
+            if matches!(wp, 1 | 3) && !capture_allowed() {
+                show_settings_toast("截屏已暂停或关闭，请检查截屏设置", false);
+                return 0;
+            }
             match wp {
                 1 => start_snip_capture(),
                 2 => create_pin_from_clipboard(),
@@ -1176,6 +1195,12 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             match wp {
                 TIMER_TEST_TRANS_START => {
                     KillTimer(hwnd, TIMER_TEST_TRANS_START);
+                    if std::env::args().any(|a| a == "-testlazysettings") {
+                        let cold = with_rt(|rt| rt.hwnd_set.is_null()).unwrap_or(false);
+                        let first = ensure_settings();
+                        let reused = first.is_some() && first == ensure_settings();
+                        log_write("设置", &format!("lazy={cold} reused={reused}"));
+                    }
                     set_input_text("The quick brown fox jumps over the lazy dog.");
                     do_translate(FY_AUTO);
                 }
@@ -1198,7 +1223,14 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                 TIMER_TEST_SETTINGS => {
                     KillTimer(hwnd, TIMER_TEST_SETTINGS);
                     let tab = with_rt(|rt| rt.test_tab).unwrap_or(-1);
-                    open_settings_window(if tab >= 0 { Some(tab as usize) } else { None });
+                    show_settings(if tab >= 0 { Some(tab as usize) } else { None });
+                }
+                TIMER_CAPTURE_POLICY => {
+                    if with_rt(|rt| (rt.set.capture, rt.capture_active)).is_some_and(
+                        |(policy, active)| policy.watching() && policy.allowed() != active,
+                    ) {
+                        refresh_hotkeys(false);
+                    }
                 }
                 TIMER_HINT_RESET => {
                     KillTimer(hwnd, TIMER_HINT_RESET);
@@ -1213,6 +1245,8 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             0
         }
         WM_DESTROY => {
+            runtime::shutdown();
+            dispatch::close();
             PostQuitMessage(0);
             0
         }
@@ -1326,12 +1360,6 @@ fn main() {
     let hk_hint = hotkey_hint_str(set.hk_copy.0, set.hk_copy.1);
     set_main_title_and_hint(Some(APP_TITLE), Some(&hk_hint));
 
-    let hwnd_set = create_settings_window(hwnd_main, &app_dir, &set, is_dark);
-    log_write(
-        "启动",
-        &format!("设置窗口创建完成 valid={}", !hwnd_set.is_null()),
-    );
-
     APP_RT.with(|cell| {
         *cell.borrow_mut() = Some(AppRuntime {
             exe_path,
@@ -1340,12 +1368,14 @@ fn main() {
             hist,
             set,
             hwnd_main,
-            hwnd_set,
+            hwnd_set: null_mut(),
+            creating_settings: false,
+            hotkey_ok: [true; 7],
+            capture_active: false,
             tray_added: false,
             single_mutex,
             hist_idx: -1,
-            translating: false,
-            trans_seq: 0,
+            translation: TranslationState::default(),
             last_to_en: false,
             result_valid: false,
             exiting: false,

@@ -2,7 +2,8 @@
 
 use crate::core::str_util::{gbk_to_utf8, utf8_to_gbk};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+const MAX_BYTES: usize = 4 * 1024 * 1024;
 use std::path::{Path, PathBuf};
 
 /// INI 配置对象（内存全量以 UTF-8 行保存，存盘转码为 GBK）
@@ -10,6 +11,7 @@ pub struct Config {
     lines: Vec<String>,
     path: PathBuf,
     dirty: bool,
+    load_error: Option<io::Error>,
 }
 
 fn split_lines_preserve_c_behavior(text: &str) -> Vec<String> {
@@ -33,24 +35,41 @@ impl Config {
     /// 打开或初始化配置文件（自动识别 UTF-8 BOM 或 GBK 编码）
     pub fn open<P: AsRef<Path>>(path: P) -> Self {
         let pb = path.as_ref().to_path_buf();
-        let mut lines = Vec::new();
-        if let Ok(raw) = fs::read(&pb) {
-            if raw.len() <= 4 * 1024 * 1024 {
-                let utf8_opt = if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-                    Some(String::from_utf8_lossy(&raw[3..]).into_owned())
-                } else {
-                    gbk_to_utf8(&raw)
-                };
-                if let Some(u) = utf8_opt {
-                    lines = split_lines_preserve_c_behavior(&u);
-                }
+        let (lines, load_error) = match Self::read_lines(&pb) {
+            Ok(lines) => (lines, None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), None),
+            Err(e) => {
+                super::log::log_write("配置", &format!("读取失败，保护原文件：{e}"));
+                (Vec::new(), Some(e))
             }
-        }
+        };
         Self {
             lines,
             path: pb,
             dirty: false,
+            load_error,
         }
+    }
+
+    fn read_lines(path: &Path) -> io::Result<Vec<String>> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "配置文件过大或编码损坏");
+        if fs::metadata(path)?.len() > MAX_BYTES as u64 {
+            return Err(invalid());
+        }
+        let raw = fs::read(path)?;
+        if raw.len() > MAX_BYTES || raw.contains(&0) {
+            return Err(invalid());
+        }
+        let text = if let Some(bytes) = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            std::str::from_utf8(bytes)
+                .map_err(|_| invalid())?
+                .to_owned()
+        } else {
+            gbk_to_utf8(&raw)
+                .filter(|s| !s.contains('�'))
+                .ok_or_else(invalid)?
+        };
+        Ok(split_lines_preserve_c_behavior(&text))
     }
 
     fn find_key(&self, sec: &str, key: &str) -> (Option<usize>, usize) {
@@ -113,6 +132,9 @@ impl Config {
         let (idx, sec_end) = self.find_key(sec, key);
         let new_line = format!("{key}={val}");
         if let Some(i) = idx {
+            if self.lines[i] == new_line {
+                return;
+            }
             self.lines[i] = new_line;
         } else if sec_end < self.lines.len() {
             self.lines.insert(sec_end, new_line);
@@ -137,6 +159,12 @@ impl Config {
 
     /// 以 GBK 编码 + `\r\n` 换行符保存到文件
     pub fn save(&mut self) -> io::Result<()> {
+        if let Some(e) = &self.load_error {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("原配置未能读取，已阻止覆盖：{e}"),
+            ));
+        }
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -144,14 +172,18 @@ impl Config {
         }
         let mut bytes = Vec::new();
         for line in &self.lines {
-            if let Some(gbk) = utf8_to_gbk(line) {
-                bytes.extend_from_slice(&gbk);
-            } else {
-                bytes.extend_from_slice(line.as_bytes());
-            }
+            let gbk = utf8_to_gbk(line)
+                .filter(|b| gbk_to_utf8(b).as_deref() == Some(line.as_str()))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "配置包含 GBK 无法保存的字符")
+                })?;
+            bytes.extend_from_slice(&gbk);
             bytes.extend_from_slice(b"\r\n");
+            if bytes.len() > MAX_BYTES {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "配置超过 4 MiB"));
+            }
         }
-        fs::write(&self.path, bytes)?;
+        super::atomic_file::replace(&self.path, |file| file.write_all(&bytes))?;
         self.dirty = false;
         Ok(())
     }
@@ -205,5 +237,41 @@ mod tests {
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&bom_path);
+    }
+
+    #[test]
+    fn invalid_config_is_not_overwritten_on_exit() {
+        let path = std::env::temp_dir().join(format!("ky-invalid-{}.ini", std::process::id()));
+        for invalid in [b"bad\0data".as_slice(), b"\xef\xbb\xbf\xff"] {
+            fs::write(&path, invalid).unwrap();
+            let mut cfg = Config::open(&path);
+            cfg.set("通用设置", "窗口宽", "560");
+            assert!(cfg.save().is_err());
+            assert!(cfg.is_dirty());
+            assert_eq!(fs::read(&path).unwrap(), invalid);
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn locked_destination_can_retry_without_losing_changes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("kuaiyi-lock-{}.ini", std::process::id()));
+        fs::write(&path, b"[section]\r\nkey=before\r\n").unwrap();
+        let mut cfg = Config::open(&path);
+        cfg.set("section", "key", "after");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(cfg.save().is_err());
+        assert!(cfg.is_dirty());
+        drop(lock);
+        assert_eq!(Config::open(&path).get_str("section", "key", ""), "before");
+        cfg.save().unwrap();
+        assert!(!cfg.is_dirty());
+        assert_eq!(Config::open(&path).get_str("section", "key", ""), "after");
+        fs::remove_file(path).unwrap();
     }
 }

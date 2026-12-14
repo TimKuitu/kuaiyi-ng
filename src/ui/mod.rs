@@ -1,8 +1,11 @@
 //! 快译NG 界面层总控：配置模型、热键编码、深色模式探测与子模块导出
 
+pub mod capture_policy;
 pub mod dict_list;
+pub mod dispatch;
 pub mod modern_main;
 pub mod modern_settings;
+mod paint;
 pub mod snip_toast;
 pub mod snip_ui;
 pub mod win32_ui;
@@ -20,7 +23,7 @@ use std::path::Path;
 use std::ptr::null_mut;
 
 pub const APP_TITLE: &str = "快译NG";
-pub const APP_VERSION: &str = "3.3.1";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_REPO_URL: &str = "https://github.com/TimKuitu/kuaiyi-ng";
 
 // 避开保留自定义消息区，统一使用 WM_APP + 0x0200..0x021F
@@ -157,12 +160,29 @@ pub struct AppSettings {
     pub ui_scale: i32,
     pub theme_mode: i32,
     pub anim_enabled: bool,
+    pub capture: capture_policy::CapturePolicy,
     pub snip_sub_window: bool,
     pub snip_copy_auto_save: bool,
     pub text_copy_auto_save: bool,
 }
 
 impl AppSettings {
+    /// 主窗口和截图使用相同的引擎启用规则。禁用时不向服务传递凭据。
+    pub fn translator(&self) -> crate::core::translation::Translator<'_> {
+        let mut t = crate::core::translation::Translator::default();
+        if self.ai_enabled {
+            t.ai_url = &self.ai_url;
+            t.ai_model = &self.ai_model;
+            t.ai_key = &self.ai_key;
+        }
+        if self.baidu_enabled {
+            t.baidu_appid = &self.baidu_appid;
+            t.baidu_secret = &self.baidu_key;
+            t.baidu_url = &self.baidu_url;
+        }
+        t
+    }
+
     /// 构造带目录默认值的初始设置
     pub fn with_defaults(app_dir: &Path) -> Self {
         let app_dir_str = app_dir.to_string_lossy().into_owned();
@@ -203,6 +223,7 @@ impl AppSettings {
             ui_scale: 100,
             theme_mode: 0,
             anim_enabled: true,
+            capture: Default::default(),
             snip_sub_window: true,
             snip_copy_auto_save: false,
             text_copy_auto_save: false,
@@ -246,6 +267,8 @@ impl AppSettings {
         if !snip_dir.is_empty() {
             s.snip_save_dir = snip_dir;
         }
+        s.capture.enabled = cfg_bool("通用设置", "启用截屏", true);
+        s.capture.pause_fullscreen = cfg_bool("通用设置", "全屏时暂停截屏", false);
         s.snip_sub_window = cfg_int("通用设置", "截屏识别子分区", 1) != 0;
         s.snip_copy_auto_save = cfg_bool("通用设置", "复制图片自动保存", false);
         s.text_copy_auto_save = cfg_bool("通用设置", "复制文本自动保存", false);
@@ -323,6 +346,12 @@ impl AppSettings {
         cfg.set("通用设置", "双击清空输入", b(self.input_dbl_clear));
         cfg.set("通用设置", "缓存目录", &self.cache_dir);
         cfg.set("通用设置", "截图保存目录", &self.snip_save_dir);
+        cfg.set("通用设置", "启用截屏", b(self.capture.enabled));
+        cfg.set(
+            "通用设置",
+            "全屏时暂停截屏",
+            b(self.capture.pause_fullscreen),
+        );
         cfg.set("通用设置", "截屏识别子分区", b(self.snip_sub_window));
         cfg.set("通用设置", "复制图片自动保存", b(self.snip_copy_auto_save));
         cfg.set("通用设置", "复制文本自动保存", b(self.text_copy_auto_save));
@@ -376,7 +405,9 @@ impl AppSettings {
             cfg.set("通用设置", "窗口宽", &cur_w.to_string());
             cfg.set("通用设置", "窗口高", &cur_h.to_string());
         }
-        let _ = cfg.save();
+        if let Err(e) = cfg.save() {
+            crate::core::log::log_write("配置", &format!("保存退出状态失败：{e}"));
+        }
     }
 
     /// 按索引读取 7 个全局热键 `(mod_orig, vk)`
@@ -625,6 +656,24 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn disabled_engines_do_not_receive_saved_keys() {
+        let mut settings = AppSettings::with_defaults(Path::new("."));
+        settings.ai_key = "mock-ai".into();
+        settings.baidu_key = "mock-baidu".into();
+        settings.ai_enabled = false;
+        settings.baidu_enabled = false;
+        let disabled = settings.translator();
+        assert_eq!((disabled.ai_key, disabled.baidu_secret), ("", ""));
+        settings.ai_enabled = true;
+        settings.baidu_enabled = true;
+        let enabled = settings.translator();
+        assert_eq!(
+            (enabled.ai_key, enabled.baidu_secret),
+            ("mock-ai", "mock-baidu")
+        );
+    }
+
+    #[test]
     fn test_hotkey_mod_conversions_and_labels() {
         for m in 0..16 {
             let w = orig_to_win(m);
@@ -657,6 +706,9 @@ mod tests {
         s.ui_scale = 125;
         s.theme_mode = 2;
         s.anim_enabled = false;
+        assert!(s.capture.enabled && !s.capture.pause_fullscreen);
+        s.capture.enabled = false;
+        s.capture.pause_fullscreen = true;
         s.snip_sub_window = false;
         s.snip_copy_auto_save = true;
         s.text_copy_auto_save = true;
@@ -682,6 +734,7 @@ mod tests {
         assert_eq!(loaded.ui_scale, 125);
         assert_eq!(loaded.theme_mode, 2);
         assert!(!loaded.anim_enabled);
+        assert_eq!(loaded.capture, s.capture);
         assert!(!loaded.snip_sub_window);
         assert!(loaded.snip_copy_auto_save);
         assert!(loaded.text_copy_auto_save);

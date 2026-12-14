@@ -5,9 +5,8 @@ use crate::core::{FY_AUTO, FY_EN2ZH, FY_ZH2EN};
 use crate::ui::win32_ui::{
     apply_dwm_window_style, apply_richedit_style, argb, ensure_gdiplus, get_window_text,
     gp_draw_round_rect, gp_fill_round_rect, load_app_icon, lparam_xy, rgb, set_window_text,
-    wheel_delta, BeginPaint, BitBlt, CallWindowProcW, ClientToScreen, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreateSolidBrush, CreateWindowExW, DefSubclassProc,
-    DefWindowProcW, DeleteDC, DeleteObject, DestroyWindow, DrawTextW, EndPaint, FillRect,
+    wheel_delta, CallWindowProcW, ClientToScreen, CreateFontW, CreateSolidBrush, CreateWindowExW,
+    DefSubclassProc, DefWindowProcW, DeleteObject, DestroyWindow, DrawTextW, FillRect,
     GdipCreateFromHDC, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
     GdipDeletePen, GdipDrawLine, GdipFillEllipse, GdipSetSmoothingMode, GetClientRect, GetKeyState,
     GetModuleHandleW, GetWindowRect, InvalidateRect, LoadCursorW, MoveWindow, PostMessageW,
@@ -19,14 +18,14 @@ use crate::ui::win32_ui::{
     ES_MULTILINE, ES_READONLY, ES_WANTRETURN, FW_NORMAL, FW_SEMIBOLD, GP_OK,
     GP_SMOOTHING_ANTIALIAS, GP_UNIT_PIXEL, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
     HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, LPARAM, LRESULT, MINMAXINFO,
-    PAINTSTRUCT, POINT, RECT, SRCCOPY, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, TME_LEAVE, TRACKMOUSEEVENT, TRANSPARENT, UINT, UINT_PTR,
-    VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSELEAVE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WPARAM, WS_CHILD,
+    HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, LPARAM, LRESULT, MINMAXINFO, POINT,
+    RECT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, TME_LEAVE, TRACKMOUSEEVENT, TRANSPARENT, UINT, UINT_PTR, VK_CONTROL, VK_ESCAPE,
+    VK_RETURN, VK_SHIFT, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSELEAVE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WPARAM, WS_CHILD,
     WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
 };
 use crate::ui::{
@@ -35,7 +34,7 @@ use crate::ui::{
 };
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::mem::{size_of, zeroed};
+use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
 pub const MAIN_CLASS_NAME: &str = "KuaiYiNGModernMain";
@@ -608,14 +607,12 @@ unsafe extern "system" fn popup_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: 
 }
 
 unsafe fn paint_popup(hwnd: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
+    let paint = crate::ui::paint::Paint::begin(hwnd);
     let mut rc = RECT::default();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
     if w <= 0 || h <= 0 {
-        EndPaint(hwnd, &ps);
         return;
     }
 
@@ -630,9 +627,10 @@ unsafe fn paint_popup(hwnd: HWND) {
         )
     });
 
-    let hdc_buf = CreateCompatibleDC(hdc);
-    let hbm_buf = CreateCompatibleBitmap(hdc, w, h);
-    let old_bm = SelectObject(hdc_buf, hbm_buf);
+    let Some(buffer) = paint.buffer(w, h) else {
+        return;
+    };
+    let hdc_buf = buffer.dc();
 
     let bg = CreateSolidBrush(if is_dark {
         rgb(32, 36, 44)
@@ -760,11 +758,7 @@ unsafe fn paint_popup(hwnd: HWND) {
     SelectObject(hdc_buf, old_f);
     DeleteObject(hf);
 
-    BitBlt(hdc, 0, 0, w, h, hdc_buf, 0, 0, SRCCOPY);
-    SelectObject(hdc_buf, old_bm);
-    DeleteObject(hbm_buf);
-    DeleteDC(hdc_buf);
-    EndPaint(hwnd, &ps);
+    buffer.present();
 }
 
 fn show_dropdown_popup(kind_id: i32, btn_rc: RECT) {
@@ -973,14 +967,12 @@ unsafe fn draw_arrow_down(g: *mut c_void, rc: RECT, scale: f64, is_dark: bool) {
 }
 
 unsafe fn paint_main_window(hwnd: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
+    let paint = crate::ui::paint::Paint::begin(hwnd);
     let mut rc = RECT::default();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
     if w <= 0 || h <= 0 {
-        EndPaint(hwnd, &ps);
         return;
     }
 
@@ -1038,9 +1030,10 @@ unsafe fn paint_main_window(hwnd: HWND) {
         )
     });
 
-    let hdc_buf = CreateCompatibleDC(hdc);
-    let hbm_buf = CreateCompatibleBitmap(hdc, w, h);
-    let old_bm = SelectObject(hdc_buf, hbm_buf);
+    let Some(buffer) = paint.buffer(w, h) else {
+        return;
+    };
+    let hdc_buf = buffer.dc();
 
     let bg = CreateSolidBrush(if is_dark {
         rgb(24, 26, 32)
@@ -1476,11 +1469,7 @@ unsafe fn paint_main_window(hwnd: HWND) {
     SelectObject(hdc_buf, old_b);
     DeleteObject(hf_btn);
 
-    BitBlt(hdc, 0, 0, w, h, hdc_buf, 0, 0, SRCCOPY);
-    SelectObject(hdc_buf, old_bm);
-    DeleteObject(hbm_buf);
-    DeleteDC(hdc_buf);
-    EndPaint(hwnd, &ps);
+    buffer.present();
 }
 
 // ---- RichEdit 子类化（焦点环、Enter 翻译、双击命名复制/清空） ----

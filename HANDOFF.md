@@ -1,5 +1,50 @@
 # HANDOFF · 快译NG（纯 Rust 版）
 
+> v3.4.0 正式版（2026-12-14）。下文保留早期版本记录，当前分工如下。
+>
+> - 「设置 → 截屏与贴图」中的「启用截屏」默认开启，「全屏时暂停截屏」默认关闭。两项保存到 INI 的 [通用设置]。策略见 `src/ui/capture_policy.rs`。开启全屏暂停时，每 250 ms 检查前台应用客户区是否覆盖整台显示器，按需释放或恢复两组截屏快捷键。截屏入口也即时检查。剪贴板贴图不受影响。
+> - 翻译路由在 `src/core/translation.rs`。OCR 读取纯译文，主窗口按需格式化回退提示。
+> - 主窗口消息通过 `src/ui/dispatch.rs` 交接，LPARAM 保存编号，窗口销毁时清空收件箱。
+> - 截图子模块在 `src/ui/snip_ui/`，设置页构造在 `src/ui/modern_settings/pages.rs`，内置词库在 `src/naming_reducer/dictionary.rs`。
+> - 构建依赖 Rust stable、x86_64-pc-windows-gnu 目标及同一套 64 位 MinGW 的 gcc、ar、windres。
+>
+## v3.4.0 第四阶段 · 2026-12-14
+
+- 主窗口和托盘通过 `ensure_settings` 延迟创建设置窗口。托盘检查更新也会初始化设置控件。热键注册状态保存在 AppRuntime，创建时同步。设置关闭只隐藏，最终销毁时释放字体、画刷和动画周期。
+- `src/ui/snip_ui.rs` 的 Frame 共享 BGRA 原图与译图。最后一次截图、贴图、行框识别、OCR 任务和绘制快照共享不可变像素，标注工作区仍然独立。贴图和结果窗使用 StretchDIBits 直接绘制，保留离屏缓冲。
+- 在具备 Windows 英文 OCR 语言包的本机执行 `cargo test --locked --offline -- --include-ignored --test-threads=1`，75 项库测试与 1 项主程序测试通过。Clippy 仍提示 4 处 thread_local 常量初始化，未关闭 lint。
+- 独立压力测试在 PowerShell 设置 `$env:KUAIYI_PAINT_STRESS = '2400'` 后运行 `cargo test --locked --offline --lib hidden_settings_pages_roundtrip -- --ignored --nocapture --test-threads=1`。完成后移除该环境变量。28,800 次隐藏页面切换耗时 66.69 秒，各轮采样 GDI 计数 22。测试程序无 PE 图标，复用内嵌图标及主题模块后，连续重建窗口 10 次，每次销毁后均为 20。此测试不能替代长时间可见交互测试。
+- `python tools/benchmark.py` 使用隐藏窗口和回环接口，1 次预热、5 次正式启动、3 次设置初始化与复用验证。相同机器、同一采样节点的中位数如下。
+
+| 指标 | 第三阶段复测 | 第四阶段最终 Release |
+|---|---:|---:|
+| 进程启动至托盘与热键注册日志 | 119.37 ms | 59.82 ms |
+| 工作集 | 19.17 MiB | 18.47 MiB |
+| 私有提交 | 3.22 MiB | 3.24 MiB |
+| GDI 对象 | 32 | 27 |
+| EXE | 839168 字节 | 846336 字节 |
+
+最终版首次创建隐藏设置窗口中位数 77.639 ms。该成本移至首次使用，以上启动指标不代表可见首帧或冷启动时间。
+
+## v3.4.0 第三阶段
+
+- `src/core/atomic_file.rs` 在目标同目录独占创建暂存文件，写完并同步后替换。配置读取失败时拒绝覆盖，写入失败时保留内存修改，后续保存可重试。没有持久化的密钥备份。进程被强制终止可能留下未提交的 .tmp 文件。
+- `src/core/http.rs` 集中设置连接 8 秒、发送和接收各 15 秒的 WinINet 超时。普通响应超过 6 MiB 或读取失败时返回失败。更新包要求 HTTP 200、已知长度一致且至少 100000 字节。以上检查不验证发布者签名。
+- `src/ui/paint.rs` 负责主窗、弹出菜单和设置页的绘制会话及离屏缓冲释放。12 个设置页的控件构建按功能分到 `src/ui/modern_settings/pages/` 下的 8 个模块。
+- 在具备桌面和英文 OCR 语言包的本机运行 `cargo test --locked --offline -- --include-ignored --test-threads=4`。本次 73 项库测试和 1 项主程序测试通过。
+- 构建后使用 Windows 64 位 Python 运行 `python tools/benchmark.py`。从进程启动前计时到读取“托盘与热键注册完成”日志，测量隐藏自测窗口，不代表可见首帧。回环翻译在启动采样后进行。2026-12-14 本机预热 1 次后 5 次中位数为 117.48 ms，工作集 19.16 MiB，私有提交 3.25 MiB，GDI 对象 32 个。跨版本比较时需在同环境重测。
+
+## v3.4.0 第二阶段
+
+- 主窗口在 `src/app.rs` 用请求序号管理开始、取消和完成。主窗口与截图通过 `AppSettings::translator` 统一判断引擎启用状态。
+- `src/runtime.rs` 按需启动文字（2 个线程）、整图翻译（1 个线程）和行框识别（1 个线程）三个队列，各自最多等待 4 项。同窗口同类请求保留最新一项。大图逐块回退仍可临时并行 4 个请求，更新检查和下载单独执行。
+- 任务通过 `dispatch::post_task` 和 `take_task` 交接。窗口关闭时调用 `cancel_window`，主窗口关闭时先停止调度再清空收件箱。已进入 WinINet 或 WinRT 的同步操作等待返回，取消后跳过后续请求和 UI 回填。
+- `src/core/ocr/` 分为 layout（文本分块）、translate（批量及逐块翻译）、cache（按请求目录访问记忆库）、render（贴字排版）、dib（GDI 位图及 DC 生命周期）。空缓存路径跳过读写。
+- `src/naming_reducer/` 下的 tokenizer、semantics、reduction、formatting、dictionary 分别负责分词、语义重排、缩写、标识符格式与内置词表。对外入口保留在 naming_reducer.rs。
+- `cargo test --locked` 执行常规回归。有 Windows 英文 OCR 语言包时执行 `cargo test --locked --lib winrt_recognizes -- --ignored`，验证一张合成英文图在同一工作线程连续识别两次。
+
+---
+
 > 交接对象：接手本项目的新工作区 / 新 Agent 会话  
 > 编写时间：2026-11-22  
 > 说明：本文聚焦**现行项目结构、模块职责、构建验证与避坑红线**，方便直接接手纯 Rust 主线开发。
@@ -12,8 +57,8 @@
 | :--- | :--- |
 | 现行主线路径 | `D:\Lenovo\Documents\01_Code\04_AIproject\快译\快译NG-rust\` |
 | 项目定位 | Windows 纯 Rust 轻量单文件桌面翻译、截屏 OCR 贴图与编程命名工具 |
-| 当前版本与状态 | `v3.2.0`（已落地「四槽位语义词序重排与主流嵌入式动词缩写」及设置页实时预览，50 组单测全绿） |
-| 最新可运行产物 | `D:\Lenovo\Documents\01_Code\04_AIproject\快译\快译NG-rust\快译NG.exe` |
+| 历史版本与状态 | `v3.2.0`（已落地「四槽位语义词序重排与主流嵌入式动词缩写」及设置页实时预览，50 组单测全绿） |
+| 历史可运行产物 | `快译NG.exe` |
 | 一句话接手动作 | 通读第 1、2 节目录划分 → `cargo test --lib` → `cargo build --release` → 拷出并跑 `-testtranslate` |
 
 **三层纯 Rust 架构（零外部 DLL 运行时依赖）：**
@@ -37,7 +82,7 @@ D:\Lenovo\Documents\01_Code\04_AIproject\快译\
 ```
 
 **外部构建目录（不在仓库内）：**
-- `C:\Users\Lenovo\AppData\Local\Temp\kuaiyi-ng-target\`：由 `.cargo/config.toml` 指定为 `target-dir`，存放编译缓存、`app.res` 图标资源及 release 输出文件 `kuaiyi-ng.exe`。
+- `target/` 存放编译产物。图标由 build.rs 自动生成。
 
 ---
 
@@ -48,7 +93,7 @@ D:\Lenovo\Documents\01_Code\04_AIproject\快译\
 ```text
 快译NG-rust\
 ├─ Cargo.toml / Cargo.lock        项目清单（kuaiyi-ng v3.2.0，纯 std + Win32 FFI）
-├─ .cargo\config.toml             指定 target=x86_64-pc-windows-gnu 与纯 ASCII target-dir
+├─ .cargo\config.toml             指定 target=x86_64-pc-windows-gnu 与 rust-lld
 ├─ app.rc / res\                  Windows 应用图标资源（kuaiyi.ico + 生成脚本）
 ├─ installer.nsi                  NSIS 安装包脚本（!define VERSION "3.2.0"）
 ├─ rust\MAP.md                    C+Nim → 纯 Rust 迁移对照记录
@@ -145,18 +190,17 @@ cargo clippy --all-targets
 
 # 2. 编译 Release 并覆盖本地可执行文件
 cargo build --release
-Copy-Item -Force "C:\Users\Lenovo\AppData\Local\Temp\kuaiyi-ng-target\x86_64-pc-windows-gnu\release\kuaiyi-ng.exe" ".\快译NG.exe"
+Copy-Item -Force "target\x86_64-pc-windows-gnu\release\kuaiyi-ng.exe" ".\快译NG.exe"
 
 # 3. 端到端翻译自测（exit=0 且 test.log 出现 TEST-RESULT: OK）
 .\快译NG.exe -testtranslate
 Get-Content ".\fastT\test.log" -Tail 5
 ```
 
-- 若提示缺少 `app.res`，运行：
-  `windres app.rc -O coff -o C:/Users/Lenovo/AppData/Local/Temp/kuaiyi-ng-target/app.res`
+- 缺少资源时检查 PATH 中的 windres、app.rc 和 res/kuaiyi.ico。
 
 ### 发版流程（仅在用户明确要求「发布 release」时执行）
-1. 同步更新三处版本号：`Cargo.toml`（`version`）、`src/ui/mod.rs`（`APP_VERSION`）、`installer.nsi`（`!define VERSION`）。
+1. 同步更新 Cargo.toml、Cargo.lock 和 installer.nsi。APP_VERSION 由 Cargo 提供。
 2. 完成 Release 构建与 `-testtranslate` 验证后，用 NSIS 编译 `installer.nsi` 生成 `快译NG-安装包.exe`。
 3. 按 `KuaiYiNG_vX.Y.Z_Setup.exe` 备份至 `..\快译_backup\`。
 
@@ -168,7 +212,7 @@ Get-Content ".\fastT\test.log" -Tail 5
 | :--- | :--- | :--- |
 | **Git worktree 路径** | `快译NG-rust\.git` 当前指向旧路径 `D:/Lenovo/Documents/01_Code/04_AIproject/快译NG/.git/worktrees/快译NG-rust` | 若需使用 Git，先到 `..\快译NG` 下执行 `git worktree repair ../快译NG-rust` 修复链接 |
 | **误用旧构建脚本** | 根目录 `build.bat` 仍是旧版 Nim 脚本 | **绝对不要跑 `build.bat`**，统一用 `cargo build --release` |
-| **中文路径链接失败** | MinGW `ld.exe` 无法解析含中文路径下的中间目标文件 | 保留 `.cargo/config.toml` 中纯 ASCII 的 `target-dir` |
+| **中文路径链接失败** | MinGW `ld.exe` 无法解析含中文路径下的中间目标文件 | 使用仓库配置的 rust-lld 与 build.rs |
 | **UI `RefCell` 重入** | 在持有 `SET_UI` / `DICT_VIEWS` 借用时调用 `SetWindowText` / `MoveWindow` 会触发同步消息重入 panic | 先取出 `HWND` 释放 `RefCell` 借用，再调 Win32 API |
 | **覆盖被占用的 exe** | 用户常开着 `快译NG.exe` 导致复制覆盖失败 | **禁止 `taskkill` 强杀用户实例**，提示用户关闭后再替换 |
 | **敏感与运行数据** | `fastT\config` 含用户 API 密钥，日志与缓存体积大 | 不要把 `fastT\` 内容提交进仓库 |

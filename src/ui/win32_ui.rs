@@ -931,14 +931,7 @@ extern "system" {
     pub fn MoveToEx(hdc: HDC, x: i32, y: i32, lppt: *mut POINT) -> BOOL;
     pub fn LineTo(hdc: HDC, x: i32, y: i32) -> BOOL;
     pub fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> HRGN;
-    pub fn CreateRoundRectRgn(
-        x1: i32,
-        y1: i32,
-        x2: i32,
-        y2: i32,
-        w: i32,
-        h: i32,
-    ) -> HRGN;
+    pub fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> HRGN;
     pub fn SelectClipRgn(hdc: HDC, hrgn: HRGN) -> i32;
     pub fn GetDeviceCaps(hdc: HDC, index: i32) -> i32;
 }
@@ -1514,11 +1507,17 @@ pub fn apply_dwm_window_style(hwnd: HWND, dark: bool, round: bool) {
     }
 }
 
+// 所有原生控件共用进程期的一个模块引用。
+fn theme_module() -> HMODULE {
+    static UX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *UX.get_or_init(|| unsafe { LoadLibraryA(c"uxtheme.dll".as_ptr().cast()) as usize }) as HMODULE
+}
+
 /// 动态启用/更新 `uxtheme` 深色控件主题（用于原生 ComboBox / ScrollBar）
 pub fn apply_uxtheme_dark_app_mode(dark: bool) {
     // SAFETY: uxtheme.dll 为 Windows 系统 DLL；序号 135/136 仅当地址非空时调用
     unsafe {
-        let h_ux = LoadLibraryA(c"uxtheme.dll".as_ptr().cast());
+        let h_ux = theme_module();
         if h_ux.is_null() {
             return;
         }
@@ -1548,7 +1547,7 @@ pub fn set_control_theme(hwnd: HWND, sub_app_name: &str) {
     }
     // SAFETY: 动态解析 SetWindowTheme，不存在或系统较旧时安全跳过
     unsafe {
-        let h_ux = LoadLibraryA(c"uxtheme.dll".as_ptr().cast());
+        let h_ux = theme_module();
         if h_ux.is_null() {
             return;
         }
@@ -1708,7 +1707,15 @@ pub fn load_app_icon(cx: i32, cy: i32) -> HICON {
     if !h.is_null() {
         return h;
     }
-    create_icon_from_ico_bytes(APP_ICO_BYTES, cx, cy)
+    // 测试程序没有 PE 图标资源。与 LR_SHARED 一样，标准尺寸图标供窗口类和托盘共用。
+    static SMALL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static LARGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let cache = match (cx, cy) {
+        (16, 16) => &SMALL,
+        (32, 32) => &LARGE,
+        _ => return create_icon_from_ico_bytes(APP_ICO_BYTES, cx, cy),
+    };
+    *cache.get_or_init(|| create_icon_from_ico_bytes(APP_ICO_BYTES, cx, cy) as usize) as HICON
 }
 
 /// 获取当前可执行文件完整路径

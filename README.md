@@ -101,22 +101,18 @@
 
 ## 🛠️ 本地编译与构建
 
-快译NG v3.0 拥抱现代化的 Rust 工具链，无需配置复杂的 Nim 环境。
-
 ### 1. 环境准备
-- **Rust 工具链**：1.75+（推荐 `stable-x86_64-pc-windows-msvc` 或 `stable-x86_64-pc-windows-gnu`）
-- **MinGW / LLVM**（可选）：用于 `windres.exe` 编译图标资源
+安装 Rust stable、目标 x86_64-pc-windows-gnu 和 64 位 MinGW-w64。将同一套工具链的 gcc、ar、windres 加入 PATH。
 
 ### 2. 编译 Release
-```bash
-# 1. 编译 Windows 应用程序图标资源
-windres.exe app.rc -O coff -o target/app.res
-
-# 2. 编译优化体积的 Release 版本
-cargo build --release
-
-# 编译产物位于 target/release/kuaiyi-ng.exe
+```powershell
+rustup target add x86_64-pc-windows-gnu
+cargo test --locked
+cargo build --release --locked
 ```
+
+构建脚本自动编译图标。生成文件位于 `target/x86_64-pc-windows-gnu/release/kuaiyi-ng.exe`。
+安装脚本读取项目根目录的 `快译NG.exe`，打包前请先核对并更新该文件。详见 [Rust 开发交接](HANDOFF.md)。
 
 ### 3. 打包安装包（可选）
 项目根目录提供 NSIS 安装脚本：

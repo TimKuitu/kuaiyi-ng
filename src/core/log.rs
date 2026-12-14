@@ -92,36 +92,45 @@ fn compute_rotated_path(path: &Path) -> PathBuf {
 
 /// 打开日志文件（自动把已有日志轮换为 `.last.log`）；传入空路径则关闭日志
 pub fn log_open<P: AsRef<Path>>(path: P) {
-    let p = path.as_ref();
     let mut guard = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    if p.as_os_str().is_empty() {
-        guard.path = None;
-        publish_crash_path(None);
-        return;
-    }
-    if let Some(parent) = p.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
-        }
-    }
-    if p.exists() {
-        let last = compute_rotated_path(p);
-        let _ = fs::rename(p, &last);
-    }
-    let pb = p.to_path_buf();
-    guard.path = Some(pb.clone());
-    publish_crash_path(Some(&pb));
-    write_line_raw(&pb, "==== 会话开始 ====");
+    guard.open(path.as_ref());
+    publish_crash_path(guard.path.as_deref());
 }
 
-/// 写入一条带标签的运行日志（线程安全）
 pub fn log_write(tag: &str, msg: &str) {
-    let guard = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(ref path) = guard.path else {
-        return;
-    };
-    let tag_str = if tag.is_empty() { "log" } else { tag };
-    write_line_raw(path, &format!("[{tag_str}] {msg}"));
+    LOG_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .write(tag, msg);
+}
+
+impl LogState {
+    fn open(&mut self, p: &Path) {
+        if p.as_os_str().is_empty() {
+            self.path = None;
+            return;
+        }
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if p.exists() {
+            let last = compute_rotated_path(p);
+            let _ = fs::rename(p, &last);
+        }
+        let pb = p.to_path_buf();
+        self.path = Some(pb.clone());
+        write_line_raw(&pb, "==== 会话开始 ====");
+    }
+
+    fn write(&self, tag: &str, msg: &str) {
+        let Some(ref path) = self.path else {
+            return;
+        };
+        let tag_str = if tag.is_empty() { "log" } else { tag };
+        write_line_raw(path, &format!("[{tag_str}] {msg}"));
+    }
 }
 
 fn exc_name(code: u32) -> &'static str {
@@ -309,16 +318,12 @@ mod tests {
     use super::*;
     use std::thread;
 
-    /// 日志模块共享全局日志文件路径，加互斥锁串行执行日志测试
-    static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
-
     #[test]
     fn test_log_rotation_and_multithreaded_writes() {
-        let _global_guard = crate::core::TEST_GLOBAL_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _guard = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join("ky_rust_log_test");
+        let logger = Mutex::new(LogState { path: None });
+        let log_open = |path: &Path| logger.lock().unwrap().open(path);
+        let log_write = |tag: &str, msg: &str| logger.lock().unwrap().write(tag, msg);
+        let dir = std::env::temp_dir().join(format!("ky_rust_log_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp log dir");
         let log_path = dir.join("run.log");
@@ -329,18 +334,20 @@ mod tests {
         for i in 0..10 {
             log_write("主", &format!("第{i}行"));
         }
-        let t1 = thread::spawn(|| {
-            for i in 0..200 {
-                log_write("线程", &format!("t1 i={i} 中文行"));
-            }
+        thread::scope(|scope| {
+            let t1 = scope.spawn(|| {
+                for i in 0..200 {
+                    log_write("线程", &format!("t1 i={i} 中文行"));
+                }
+            });
+            let t2 = scope.spawn(|| {
+                for i in 0..200 {
+                    log_write("线程", &format!("t2 i={i} 中文行"));
+                }
+            });
+            t1.join().expect("join t1");
+            t2.join().expect("join t2");
         });
-        let t2 = thread::spawn(|| {
-            for i in 0..200 {
-                log_write("线程", &format!("t2 i={i} 中文行"));
-            }
-        });
-        t1.join().expect("join t1");
-        t2.join().expect("join t2");
 
         let c0 = fs::read_to_string(&log_path)
             .expect("read log1")
@@ -362,7 +369,7 @@ mod tests {
         assert_eq!(c_last, 411);
         assert_eq!(c_new, 2);
 
-        log_open("");
+        log_open(Path::new(""));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -7,6 +7,7 @@
 //! - Wave 4：`ocr`
 
 pub mod ai;
+mod atomic_file;
 pub mod baidu;
 pub mod bing;
 pub mod cfg;
@@ -22,7 +23,10 @@ pub mod str_util;
 pub mod update;
 pub mod win32;
 
-use std::sync::{LazyLock, Mutex};
+pub mod translation;
+
+#[cfg(test)]
+use std::sync::Mutex;
 
 /// 翻译方向：按内容自动判断
 pub const FY_AUTO: i32 = 0;
@@ -44,51 +48,23 @@ pub const FY_CHAIN_NO_DICT: i32 = 1;
 /// 回退链标志：优先百度 → 必应 → AI（适合低延迟截屏 OCR）
 pub const FY_CHAIN_PREFER_BAIDU: i32 = 2;
 
-struct CoreStatus {
-    last_error: String,
-    last_engine: String,
+// 同步 WinINet 适配器使用线程内诊断，路由在当前调用结束前取出错误。
+thread_local! {
+    static LAST_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-static CORE_STATUS: LazyLock<Mutex<CoreStatus>> = LazyLock::new(|| {
-    Mutex::new(CoreStatus {
-        last_error: String::new(),
-        last_engine: String::new(),
-    })
-});
-
-/// 记录最近一次错误（同时写入运行日志）
 pub fn set_error(msg: &str) {
-    {
-        let mut st = CORE_STATUS.lock().unwrap_or_else(|e| e.into_inner());
-        st.last_error = msg.to_string();
-    }
+    LAST_ERROR.with_borrow_mut(|s| msg.clone_into(s));
     log::log_write("错误", msg);
 }
 
-/// 获取最近一次错误提示（UTF-8）
 pub fn last_error() -> String {
-    CORE_STATUS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .last_error
-        .clone()
+    LAST_ERROR.with_borrow(Clone::clone)
 }
 
-/// 记录最近一次成功命中的翻译引擎名称（AI / 百度 / 必应）
-pub fn set_engine(engine: &str) {
-    let mut st = CORE_STATUS.lock().unwrap_or_else(|e| e.into_inner());
-    st.last_engine = engine.to_string();
+fn clear_error() {
+    LAST_ERROR.with_borrow_mut(String::clear);
 }
 
-/// 获取最近一次成功命中的翻译引擎名称
-pub fn last_engine() -> String {
-    CORE_STATUS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .last_engine
-        .clone()
-}
-
-/// 测试期间串行化读写全局日志与错误/引擎状态的用例，防止并发测试互相干扰
 #[cfg(test)]
 pub(crate) static TEST_GLOBAL_LOCK: Mutex<()> = Mutex::new(());

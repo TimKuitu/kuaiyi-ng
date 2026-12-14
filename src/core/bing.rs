@@ -1,19 +1,14 @@
-//! Bing 免费翻译接口与多引擎回退链
+//! Bing 免费翻译接口
 //!
 //! - 网页版会话：解析 `IG`、`IID`、`params_AbusePreventionHelper = [key,"token",ttl]`
 //! - 单词词典：抓取 `<meta name="description">` 提取英/美音标、释义与网络释义
-//! - 回退链：默认 `AI → 百度 → 必应`；`FY_CHAIN_PREFER_BAIDU` 时 `百度 → 必应 → AI`
 
-use crate::core::ai::translate_ai;
-use crate::core::baidu::translate_baidu;
 use crate::core::http::{http_get, http_post};
 use crate::core::json::json_str;
 use crate::core::log::log_write;
 use crate::core::str_util::{has_cjk, urlencode};
 use crate::core::win32::{GetTickCount, GetTickCount64};
-use crate::core::{
-    set_engine, set_error, FY_CHAIN_NO_DICT, FY_CHAIN_PREFER_BAIDU, FY_EN2ZH, FY_ZH2EN,
-};
+use crate::core::{set_error, FY_EN2ZH, FY_ZH2EN};
 use std::sync::{LazyLock, Mutex};
 
 struct BingSession {
@@ -401,153 +396,12 @@ pub fn translate_bing(utf8_text: &str, mode: i32) -> Option<String> {
     translate_bing_ex(utf8_text, mode, false)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn translate_chain_impl<F>(
-    utf8_text: &str,
-    mode: i32,
-    ai_url: &str,
-    ai_key: &str,
-    ai_model: &str,
-    baidu_appid: &str,
-    baidu_secret: &str,
-    baidu_url: &str,
-    flags: i32,
-    mut bing_fn: F,
-) -> Option<String>
-where
-    F: FnMut(&str, i32, bool) -> Option<String>,
-{
-    if utf8_text.is_empty() {
-        set_error("请输入要翻译的内容");
-        return None;
-    }
-
-    let has_ai = !ai_url.is_empty() && !ai_key.is_empty();
-    let has_bd = !baidu_appid.is_empty() && !baidu_secret.is_empty();
-    let prefer_bd = (flags & FY_CHAIN_PREFER_BAIDU) != 0;
-    let no_dict = (flags & FY_CHAIN_NO_DICT) != 0;
-
-    log_write(
-        "链路",
-        &format!(
-            "开始 文本{}字节 mode={mode} AI={} 百度={} flags={flags}",
-            utf8_text.len(),
-            usize::from(has_ai),
-            usize::from(has_bd)
-        ),
-    );
-
-    // 兜底提示只记失败的引擎名，完整报错走 last_error() 进 run.log
-    let mut failed_engines: Vec<&str> = Vec::new();
-    set_engine("");
-
-    let order = if prefer_bd { [1, 2, 0] } else { [0, 1, 2] };
-    for kind in order {
-        if kind == 0 && has_ai {
-            log_write("链路", "AI 请求中");
-            if let Some(res) = translate_ai(utf8_text, mode, ai_url, ai_key, ai_model) {
-                set_engine("AI");
-                log_write("链路", &format!("AI 成功 {}字节", res.len()));
-                return Some(res);
-            }
-            failed_engines.push("AI");
-        } else if kind == 1 && has_bd {
-            log_write("链路", "百度 请求中");
-            if let Some(res) =
-                translate_baidu(utf8_text, mode, baidu_appid, baidu_secret, baidu_url)
-            {
-                set_engine("百度");
-                log_write("链路", &format!("百度 成功 {}字节", res.len()));
-                return Some(res);
-            }
-            failed_engines.push("百度");
-        } else if kind == 2 {
-            log_write(
-                "链路",
-                if prefer_bd {
-                    "必应 请求中"
-                } else {
-                    "必应兜底 请求中"
-                },
-            );
-            if let Some(res) = bing_fn(utf8_text, mode, no_dict) {
-                set_engine("必应");
-                if !prefer_bd && !failed_engines.is_empty() {
-                    return Some(format!(
-                        "（{}不可用，已用必应翻译）\n{res}",
-                        failed_engines.join("、")
-                    ));
-                }
-                return Some(res);
-            }
-        }
-    }
-
-    log_write("链路", "全部失败");
-    None
-}
-
-/// 多引擎回退链（支持控制 `FY_CHAIN_NO_DICT` 与 `FY_CHAIN_PREFER_BAIDU`）
-#[allow(clippy::too_many_arguments)]
-pub fn translate_chain_ex(
-    utf8_text: &str,
-    mode: i32,
-    ai_url: &str,
-    ai_key: &str,
-    ai_model: &str,
-    baidu_appid: &str,
-    baidu_secret: &str,
-    baidu_url: &str,
-    flags: i32,
-) -> Option<String> {
-    translate_chain_impl(
-        utf8_text,
-        mode,
-        ai_url,
-        ai_key,
-        ai_model,
-        baidu_appid,
-        baidu_secret,
-        baidu_url,
-        flags,
-        translate_bing_ex,
-    )
-}
-
-/// 多引擎回退链默认入口：`AI → 百度 → 必应`
-#[allow(clippy::too_many_arguments)]
-pub fn translate_chain(
-    utf8_text: &str,
-    mode: i32,
-    ai_url: &str,
-    ai_key: &str,
-    ai_model: &str,
-    baidu_appid: &str,
-    baidu_secret: &str,
-    baidu_url: &str,
-) -> Option<String> {
-    translate_chain_ex(
-        utf8_text,
-        mode,
-        ai_url,
-        ai_key,
-        ai_model,
-        baidu_appid,
-        baidu_secret,
-        baidu_url,
-        0,
-    )
-}
+// 兼容旧调用路径。
+pub use super::translation::{translate_chain, translate_chain_ex};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::baidu::test_mock::{read_http_request, spawn_baidu_mock};
-    use crate::core::last_engine;
-    use std::io::Write;
-    use std::net::TcpListener;
-    use std::thread;
-
     #[test]
     fn test_html_unescape_and_dict_meta_parser() {
         assert_eq!(
@@ -559,67 +413,5 @@ mod tests {
         assert!(parsed.starts_with("hello  英[həˈləʊ] 美[həˈloʊ]"));
         assert!(parsed.contains("\nint. 你好；喂"));
         assert!(parsed.contains("\n网络释义：哈喽"));
-    }
-
-    #[test]
-    fn test_chain_fallback_and_baidu_short_circuit() {
-        let _guard = crate::core::TEST_GLOBAL_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // 1. Mock 百度成功时在 PREFER_BAIDU 模式下短路，不触及必应或 AI
-        let (bd_url, bd_handle) = spawn_baidu_mock("ok_id", "ok_sec", 1);
-        let res1 = translate_chain_impl(
-            "hello",
-            FY_EN2ZH,
-            "",
-            "",
-            "",
-            "ok_id",
-            "ok_sec",
-            &bd_url,
-            FY_CHAIN_PREFER_BAIDU | FY_CHAIN_NO_DICT,
-            |_, _, _| unreachable!("should not fallback to bing"),
-        );
-        assert_eq!(res1, Some("译文1\n译文2".to_string()));
-        assert_eq!(last_engine(), "百度");
-        bd_handle.join().expect("join baidu");
-
-        // 2. Mock AI(401) + Mock 百度(52003) 均失败，回退至 stub 必应，前缀只标不可用引擎
-        let ai_listener = TcpListener::bind("127.0.0.1:0").expect("bind ai");
-        let ai_port = ai_listener.local_addr().expect("ai addr").port();
-        let ai_handle = thread::spawn(move || {
-            let (mut stream, _) = ai_listener.accept().expect("accept");
-            let _ = read_http_request(&mut stream);
-            let body = r#"{"error":{"message":"invalid_api_key"}}"#;
-            let resp = format!(
-                "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        });
-        let (bd_fail_url, bd_fail_handle) = spawn_baidu_mock("good_id", "good_sec", 1);
-
-        let res2 = translate_chain_impl(
-            "hello",
-            FY_EN2ZH,
-            &format!("http://127.0.0.1:{ai_port}"),
-            "bad-key",
-            "deepseek-chat",
-            "wrong_id",
-            "wrong_sec",
-            &bd_fail_url,
-            0,
-            |_, _, no_dict| {
-                assert!(!no_dict);
-                Some("你好".to_string())
-            },
-        )
-        .expect("fallback result");
-
-        assert_eq!(last_engine(), "必应");
-        assert!(res2.starts_with("（AI、百度不可用，已用必应翻译）\n你好"));
-
-        ai_handle.join().expect("join ai");
-        bd_fail_handle.join().expect("join bd fail");
     }
 }

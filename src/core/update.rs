@@ -1,6 +1,6 @@
 //! 检查更新：GitHub Releases 查询 + 下载安装包
 
-use crate::core::http::{http_download, http_get, http_get_location};
+use crate::core::http::{download_checked, http_get, http_get_location};
 use crate::core::json::json_str;
 use crate::core::{last_error, set_error};
 use std::path::Path;
@@ -95,16 +95,13 @@ pub fn download_update<P: AsRef<Path>>(
     dest: P,
     progress: Option<fn(i64, i64)>,
 ) -> Result<(), String> {
-    let n = http_download(url, dest, progress);
-    if n <= 0 {
-        set_error("下载失败（网络错误或写入失败）");
-        return Err(last_error());
-    }
-    if n < 100_000 {
-        set_error("下载的文件异常（太小）");
-        return Err(last_error());
-    }
-    Ok(())
+    download_checked(url, dest.as_ref(), 100_000, progress)
+        .map(|_| ())
+        .map_err(|e| {
+            let msg = format!("下载失败：{e}");
+            set_error(&msg);
+            msg
+        })
 }
 
 #[cfg(test)]

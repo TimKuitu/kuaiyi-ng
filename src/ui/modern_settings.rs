@@ -1,14 +1,16 @@
 //! 现代化 Snipaste 风格设置窗口（7 大导航分类、12 个子页面、GDI+ 自绘与动效）
 
 use crate::core::str_util::utf8_to_wide;
+use crate::naming_reducer::{
+    reduce_name_with_options, NameKind, NamingOptions, NamingStyle, VerbForm, WordOrder,
+};
 use crate::ui::dict_list::{DictKind, DictListView};
 use crate::ui::win32_ui::{
     apply_dwm_window_style, apply_font_to_children, apply_uxtheme_dark_app_mode, argb,
     attach_tooltip, browse_for_folder, current_exe_path, ensure_gdiplus, get_window_text,
     gp_draw_glyph, gp_fill_round_rect, gp_round_card, load_app_icon, lparam_xy, rgb,
-    set_control_theme, set_window_text, shell_open, wheel_delta, BeginPaint, BitBlt,
-    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
-    CreateWindowExW, DefSubclassProc, DefWindowProcW, DeleteDC, DeleteObject, DrawTextW, EndPaint,
+    set_control_theme, set_window_text, shell_open, wheel_delta, CreateFontW, CreatePen,
+    CreateSolidBrush, CreateWindowExW, DefSubclassProc, DefWindowProcW, DeleteObject, DrawTextW,
     FillRect, GdipCreateFromHDC, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
     GdipDeleteGraphics, GdipDeletePen, GdipDrawLine, GdipSetSmoothingMode, GetAsyncKeyState,
     GetClientRect, GetTickCount64, GetWindowRect, GpRectF, InvalidateRect, KillTimer, LoadCursorW,
@@ -21,20 +23,17 @@ use crate::ui::win32_ui::{
     EC_RIGHTMARGIN, EM_SETMARGINS, EM_SETPASSWORDCHAR, EN_CHANGE, ES_AUTOHSCROLL, ES_NUMBER,
     ES_PASSWORD, ES_READONLY, FW_BOLD, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, GP_OK,
     GP_SMOOTHING_ANTIALIAS, GP_UNIT_PIXEL, HBRUSH, HDC, HFONT, HTCAPTION, HTCLIENT, HWND, HWND_TOP,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, LPARAM, LRESULT, MINMAXINFO, PAINTSTRUCT, POINT, PS_SOLID,
-    RECT, SRCCOPY, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, TME_LEAVE, TRACKMOUSEEVENT, TRANSPARENT, TTM_ACTIVATE,
-    TTM_SETMAXTIPWIDTH, UINT, UINT_PTR, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN,
-    VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSELEAVE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_SETFOCUS,
-    WM_SETICON, WM_SHOWWINDOW, WM_SYSKEYDOWN, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WPARAM,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MINIMIZEBOX,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-};
-use crate::naming_reducer::{
-    reduce_name_with_options, NameKind, NamingOptions, NamingStyle, VerbForm, WordOrder,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, LPARAM, LRESULT, MINMAXINFO, POINT, PS_SOLID, RECT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, TME_LEAVE, TRACKMOUSEEVENT, TRANSPARENT, TTM_ACTIVATE, TTM_SETMAXTIPWIDTH, UINT,
+    UINT_PTR, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_TAB, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_SETFOCUS, WM_SETICON, WM_SHOWWINDOW, WM_SYSKEYDOWN,
+    WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WPARAM, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE,
 };
 use crate::ui::{
     compute_def_win_size, format_hotkey_text, AppSettings, AI_PRESETS, APP_REPO_URL, APP_VERSION,
@@ -42,7 +41,7 @@ use crate::ui::{
 };
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::mem::{size_of, zeroed};
+use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
@@ -109,6 +108,8 @@ const ID_EDT_MAX_CHARS: i32 = 1041;
 const ID_CMB_WORD_ORDER: i32 = 1042;
 const ID_CMB_VERB_FORM: i32 = 1043;
 const ID_CHK_SNIP_SUB_WIN: i32 = 1045;
+const ID_CHK_CAPTURE_ENABLED: i32 = 1047;
+const ID_CHK_PAUSE_FULLSCREEN: i32 = 1048;
 const ID_CHK_SNIP_COPY_SAVE: i32 = 1046;
 
 const ID_HK_SNIP_CAPTURE: i32 = 1050;
@@ -335,6 +336,7 @@ struct SettingsUiState {
     scale: f64,
     is_dark: bool,
     anim_enabled: bool,
+    animation_period: Option<AnimationPeriod>,
     loading_guard: bool,
     app_dir: PathBuf,
 
@@ -402,6 +404,8 @@ struct SettingsUiState {
     lbl_naming_preview_1: HWND,
     lbl_naming_preview_2: HWND,
 
+    chk_capture_enabled: HWND,
+    chk_pause_fullscreen: HWND,
     chk_snip_sub_win: HWND,
     chk_snip_copy_save: HWND,
     edt_snip_dir: HWND,
@@ -416,6 +420,29 @@ struct SettingsUiState {
 
     // 最新状态快照
     cur_settings: Option<AppSettings>,
+}
+
+// 同一个动画计时器可以被多次重置，只申请一次高精度周期。
+struct AnimationPeriod;
+impl Drop for AnimationPeriod {
+    fn drop(&mut self) {
+        unsafe {
+            crate::ui::win32_ui::timeEndPeriod(1);
+        }
+    }
+}
+
+fn stop_animation(hwnd: HWND) {
+    unsafe {
+        KillTimer(hwnd, ANIM_TIMER_ID);
+    }
+    SET_UI.with(|st| {
+        let mut s = st.borrow_mut();
+        s.animation_period = None;
+        s.nav_pill_y = s.nav_pill_target_y;
+        s.sub_pill_x = s.sub_pill_tx;
+        s.sub_pill_w = s.sub_pill_tw;
+    });
 }
 
 thread_local! {
@@ -575,19 +602,28 @@ fn pt_in(rc: RECT, x: i32, y: i32) -> bool {
     x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
 }
 
+// 设置页控件只借用这些对象，释放后立即清空句柄，避免重复删除。
+unsafe fn release_brushes_and_font(s: &mut SettingsUiState) {
+    for slot in [
+        &mut s.br_page,
+        &mut s.br_card,
+        &mut s.br_edit,
+        &mut s.hfont_main,
+    ] {
+        let handle = std::mem::replace(slot, null_mut());
+        if !handle.is_null() {
+            let deleted = DeleteObject(handle);
+            if deleted == 0 {
+                crate::core::log::log_write("设置", "删除 GDI 对象失败");
+            }
+            #[cfg(test)]
+            tests::record_release(deleted != 0);
+        }
+    }
+}
+
 unsafe fn rebuild_brushes_and_font(s: &mut SettingsUiState) {
-    if !s.br_page.is_null() {
-        DeleteObject(s.br_page);
-    }
-    if !s.br_card.is_null() {
-        DeleteObject(s.br_card);
-    }
-    if !s.br_edit.is_null() {
-        DeleteObject(s.br_edit);
-    }
-    if !s.hfont_main.is_null() {
-        DeleteObject(s.hfont_main);
-    }
+    release_brushes_and_font(s);
     s.br_page = CreateSolidBrush(col_bg_win(s.is_dark));
     s.br_card = CreateSolidBrush(col_bg_card(s.is_dark));
     s.br_edit = CreateSolidBrush(col_bg_edit(s.is_dark));
@@ -690,14 +726,12 @@ unsafe extern "system" fn modern_btn_subclass(
 }
 
 unsafe fn paint_modern_btn(hwnd: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
+    let paint = crate::ui::paint::Paint::begin(hwnd);
     let mut rc = RECT::default();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
     if w <= 0 || h <= 0 {
-        EndPaint(hwnd, &ps);
         return;
     }
     let (scale, is_dark, meta) = SET_UI.with(|st| {
@@ -711,9 +745,10 @@ unsafe fn paint_modern_btn(hwnd: HWND) {
         (s.scale, s.is_dark, m)
     });
 
-    let hdc_buf = CreateCompatibleDC(hdc);
-    let hbm = CreateCompatibleBitmap(hdc, w, h);
-    let old = SelectObject(hdc_buf, hbm);
+    let Some(buffer) = paint.buffer(w, h) else {
+        return;
+    };
+    let hdc_buf = buffer.dc();
 
     let bg_parent = CreateSolidBrush(if meta.in_card {
         col_bg_card(is_dark)
@@ -858,11 +893,7 @@ unsafe fn paint_modern_btn(hwnd: HWND) {
         DeleteObject(hf);
     }
 
-    BitBlt(hdc, 0, 0, w, h, hdc_buf, 0, 0, SRCCOPY);
-    SelectObject(hdc_buf, old);
-    DeleteObject(hbm);
-    DeleteDC(hdc_buf);
-    EndPaint(hwnd, &ps);
+    buffer.present();
 }
 
 // ---- iOS 风格滑动开关子类 ----
@@ -945,14 +976,12 @@ unsafe extern "system" fn modern_chk_subclass(
 }
 
 unsafe fn paint_modern_chk(hwnd: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
+    let paint = crate::ui::paint::Paint::begin(hwnd);
     let mut rc = RECT::default();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
     if w <= 0 || h <= 0 {
-        EndPaint(hwnd, &ps);
         return;
     }
 
@@ -967,9 +996,10 @@ unsafe fn paint_modern_chk(hwnd: HWND) {
         (s.scale, s.is_dark, m)
     });
 
-    let hdc_buf = CreateCompatibleDC(hdc);
-    let hbm = CreateCompatibleBitmap(hdc, w, h);
-    let old = SelectObject(hdc_buf, hbm);
+    let Some(buffer) = paint.buffer(w, h) else {
+        return;
+    };
+    let hdc_buf = buffer.dc();
 
     let bg = CreateSolidBrush(if meta.in_card {
         col_bg_card(is_dark)
@@ -1057,11 +1087,7 @@ unsafe fn paint_modern_chk(hwnd: HWND) {
     SelectObject(hdc_buf, old_f);
     DeleteObject(hf);
 
-    BitBlt(hdc, 0, 0, w, h, hdc_buf, 0, 0, SRCCOPY);
-    SelectObject(hdc_buf, old);
-    DeleteObject(hbm);
-    DeleteDC(hdc_buf);
-    EndPaint(hwnd, &ps);
+    buffer.present();
 }
 
 // ---- 自绘热键录入子类（只读 EDIT + 按键截获，支持单键 F1~F12 与组合键） ----
@@ -1221,7 +1247,7 @@ pub fn show_settings_toast(msg: &str, ok: bool) {
 }
 
 /// 由主宿主线程回调：更新 7 路热键冲突标记及文案
-pub fn update_hotkey_status_ui(ok_flags: &[bool; 7]) {
+pub fn update_hotkey_status_ui(ok_flags: &[bool; 7], capture_active: bool) {
     let (h_main_labels, h_snip_labels, cur_set, ctrls_hwnds) = SET_UI.with(|st| {
         let mut s = st.borrow_mut();
         let mut hk_to_err: Vec<(HWND, bool)> = Vec::new();
@@ -1263,29 +1289,29 @@ pub fn update_hotkey_status_ui(ok_flags: &[bool; 7]) {
     });
 
     if let Some(cfg) = cur_set {
-        for i in 0..7 {
-            let (m, vk) = cfg.hotkey_at(i);
-            let txt = if vk <= 0 {
+        let status = |i: usize| {
+            if matches!(i, 4 | 5) && !capture_active {
+                if cfg.capture.enabled {
+                    "全屏暂停"
+                } else {
+                    "已关闭"
+                }
+            } else if cfg.hotkey_at(i).1 <= 0 {
                 "未设置"
             } else if ok_flags[i] {
                 "已就绪"
             } else {
                 "已被占用"
-            };
-            let _ = m;
-            set_window_text(h_main_labels[i], txt);
-            unsafe { InvalidateRect(h_main_labels[i], null(), 0) };
+            }
+        };
+        for (i, &label) in h_main_labels.iter().enumerate() {
+            let txt = status(i);
+            set_window_text(label, txt);
+            unsafe { InvalidateRect(label, null(), 0) };
         }
         let snip_map = [5usize, 6usize, 4usize];
         for (si, &idx) in snip_map.iter().enumerate() {
-            let (_, vk) = cfg.hotkey_at(idx);
-            let txt = if vk <= 0 {
-                "未设置"
-            } else if ok_flags[idx] {
-                "已就绪"
-            } else {
-                "已被占用"
-            };
+            let txt = status(idx);
             set_window_text(h_snip_labels[si], txt);
             unsafe { InvalidateRect(h_snip_labels[si], null(), 0) };
         }
@@ -1348,15 +1374,8 @@ pub fn update_naming_preview_ui(word_order: i32, verb_form: i32) {
         opts,
     )
     .name;
-    let ex3 = reduce_name_with_options(
-        "读取温度",
-        NamingStyle::Camel,
-        NameKind::Func,
-        4,
-        40,
-        opts,
-    )
-    .name;
+    let ex3 =
+        reduce_name_with_options("读取温度", NamingStyle::Camel, NameKind::Func, 4, 40, opts).name;
     let ex4 = reduce_name_with_options(
         "接收缓冲区",
         NamingStyle::Camel,
@@ -1367,11 +1386,17 @@ pub fn update_naming_preview_ui(word_order: i32, verb_form: i32) {
     )
     .name;
     if !lbl1.is_null() {
-        set_window_text(lbl1, &format!("示例：接受的数据 → {ex1}  |  串口接收的数据 → {ex2}"));
+        set_window_text(
+            lbl1,
+            &format!("示例：接受的数据 → {ex1}  |  串口接收的数据 → {ex2}"),
+        );
         unsafe { InvalidateRect(lbl1, null(), 1) };
     }
     if !lbl2.is_null() {
-        set_window_text(lbl2, &format!("函数/容器：读取温度 → {ex3}  |  接收缓冲区 → {ex4}"));
+        set_window_text(
+            lbl2,
+            &format!("函数/容器：读取温度 → {ex3}  |  接收缓冲区 → {ex4}"),
+        );
         unsafe { InvalidateRect(lbl2, null(), 1) };
     }
 }
@@ -1401,6 +1426,8 @@ pub fn load_settings_into_ui(cfg: &AppSettings) {
             (s.chk_dbl_clear, cfg.input_dbl_clear),
             (s.chk_ai, cfg.ai_enabled),
             (s.chk_baidu, cfg.baidu_enabled),
+            (s.chk_capture_enabled, cfg.capture.enabled),
+            (s.chk_pause_fullscreen, cfg.capture.pause_fullscreen),
             (s.chk_snip_sub_win, cfg.snip_sub_window),
             (s.chk_snip_copy_save, cfg.snip_copy_auto_save),
             (s.chk_text_copy_save, cfg.text_copy_auto_save),
@@ -1475,8 +1502,18 @@ pub fn load_settings_into_ui(cfg: &AppSettings) {
         set_window_text(handles.10, &cfg.baidu_url);
         set_window_text(handles.11, &cfg.max_words.to_string());
         set_window_text(handles.12, &cfg.max_chars.to_string());
-        SendMessageW(handles.17, CB_SETCURSEL, cfg.word_order.clamp(0, 2) as WPARAM, 0);
-        SendMessageW(handles.18, CB_SETCURSEL, cfg.verb_form.clamp(0, 2) as WPARAM, 0);
+        SendMessageW(
+            handles.17,
+            CB_SETCURSEL,
+            cfg.word_order.clamp(0, 2) as WPARAM,
+            0,
+        );
+        SendMessageW(
+            handles.18,
+            CB_SETCURSEL,
+            cfg.verb_form.clamp(0, 2) as WPARAM,
+            0,
+        );
         set_window_text(handles.13, &cfg.snip_save_dir);
         set_window_text(handles.14, &cfg.cache_dir);
 
@@ -1546,6 +1583,8 @@ pub fn collect_settings_from_ui(base: &mut AppSettings) {
             s.cmb_verb_form,
             is_chk(s.chk_text_copy_save),
             is_chk(s.chk_snip_copy_save),
+            is_chk(s.chk_capture_enabled),
+            is_chk(s.chk_pause_fullscreen),
         )
     });
 
@@ -1587,6 +1626,8 @@ pub fn collect_settings_from_ui(base: &mut AppSettings) {
     base.snip_sub_window = snap.25;
     base.text_copy_auto_save = snap.28;
     base.snip_copy_auto_save = snap.29;
+    base.capture.enabled = snap.30;
+    base.capture.pause_fullscreen = snap.31;
     let cache_dir = get_window_text(snap.19).trim().to_string();
     if !cache_dir.is_empty() {
         base.cache_dir = cache_dir;
@@ -1629,7 +1670,13 @@ pub fn collect_settings_from_ui(base: &mut AppSettings) {
 }
 
 /// 对指定子页面应用垂直滚动偏移，并同步调整其上所有子控件的物理坐标
+///
+/// # Safety
+/// 必须在创建设置窗口的 UI 线程调用，且页面及子控件句柄仍有效。
 pub unsafe fn apply_page_scroll(page_idx: usize, new_scroll: i32) {
+    if page_idx >= 12 {
+        return;
+    }
     let (page_hwnd, sc, ctrls_to_move, combos_to_move) = SET_UI.with(|st| {
         let mut s = st.borrow_mut();
         let max_s = (page_content_logical_height(page_idx) - SET_PAGE_H).max(0);
@@ -1755,15 +1802,32 @@ pub fn select_settings_tab(target_page: usize) {
 
     unsafe {
         if anim {
-            crate::ui::win32_ui::timeBeginPeriod(1);
-            SetTimer(hwnd_set, ANIM_TIMER_ID, 16, null());
+            SET_UI.with(|st| {
+                let mut s = st.borrow_mut();
+                if s.animation_period.is_none() && crate::ui::win32_ui::timeBeginPeriod(1) == 0 {
+                    s.animation_period = Some(AnimationPeriod);
+                }
+            });
+            if SetTimer(hwnd_set, ANIM_TIMER_ID, 16, null()) == 0 {
+                stop_animation(hwnd_set);
+            }
         }
         let nav_w = spx(SET_NAV_W, sc) + 2;
         let top_h = spx(SET_PAGE_Y, sc);
-        let mut r1 = RECT { left: 0, top: 0, right: nav_w, bottom: 2000 };
-        let mut r2 = RECT { left: 0, top: 0, right: 2000, bottom: top_h };
-        InvalidateRect(hwnd_set, &mut r1, 0);
-        InvalidateRect(hwnd_set, &mut r2, 0);
+        let r1 = RECT {
+            left: 0,
+            top: 0,
+            right: nav_w,
+            bottom: 2000,
+        };
+        let r2 = RECT {
+            left: 0,
+            top: 0,
+            right: 2000,
+            bottom: top_h,
+        };
+        InvalidateRect(hwnd_set, &r1, 0);
+        InvalidateRect(hwnd_set, &r2, 0);
     }
 }
 
@@ -1787,6 +1851,7 @@ pub fn open_settings_window(tab_idx: Option<usize>) {
 pub fn hide_settings_window() {
     let hwnd_set = SET_UI.with(|st| st.borrow().hwnd_set);
     if !hwnd_set.is_null() {
+        stop_animation(hwnd_set);
         unsafe { ShowWindow(hwnd_set, SW_HIDE) };
     }
 }
@@ -1812,8 +1877,12 @@ pub fn refresh_settings_appearance(scale: f64, is_dark: bool, anim_enabled: bool
             s.sub_pill_tw = s.sub_pill_w;
         }
         let hf_main = s.hfont_main;
-        let ctrl_rects: Vec<(HWND, usize, (i32, i32, i32, i32))> =
-            s.ctrls.iter().map(|c| (c.hwnd, c.page_idx, c.logic_rect)).collect();
+        type ControlRect = (HWND, usize, (i32, i32, i32, i32));
+        let ctrl_rects: Vec<ControlRect> = s
+            .ctrls
+            .iter()
+            .map(|c| (c.hwnd, c.page_idx, c.logic_rect))
+            .collect();
         let cmb_rects = s.combos.clone();
         (s.hwnd_set, s.page_hwnds, hf_main, (ctrl_rects, cmb_rects))
     });
@@ -1903,14 +1972,12 @@ pub fn refresh_settings_appearance(scale: f64, is_dark: bool, anim_enabled: bool
 // ---- 绘制设置窗口与子页面 ----
 
 unsafe fn paint_settings_window(hwnd: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
+    let paint = crate::ui::paint::Paint::begin(hwnd);
     let mut rc = RECT::default();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
     if w <= 0 || h <= 0 {
-        EndPaint(hwnd, &ps);
         return;
     }
 
@@ -1947,9 +2014,10 @@ unsafe fn paint_settings_window(hwnd: HWND) {
         )
     });
 
-    let hdc_buf = CreateCompatibleDC(hdc);
-    let hbm_buf = CreateCompatibleBitmap(hdc, w, h);
-    let old_bm = SelectObject(hdc_buf, hbm_buf);
+    let Some(buffer) = paint.buffer(w, h) else {
+        return;
+    };
+    let hdc_buf = buffer.dc();
 
     let bg = CreateSolidBrush(col_bg_win(is_dark));
     FillRect(hdc_buf, &rc, bg);
@@ -2362,19 +2430,14 @@ unsafe fn paint_settings_window(hwnd: HWND) {
     SelectObject(hdc_buf, old_f);
     DeleteObject(hf_title);
 
-    BitBlt(hdc, 0, 0, w, h, hdc_buf, 0, 0, SRCCOPY);
-    SelectObject(hdc_buf, old_bm);
-    DeleteObject(hbm_buf);
-    DeleteDC(hdc_buf);
-    EndPaint(hwnd, &ps);
+    buffer.present();
 }
 
 unsafe fn page_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let mut ps: PAINTSTRUCT = zeroed();
-            let hdc = BeginPaint(hwnd, &mut ps);
+            let paint = crate::ui::paint::Paint::begin(hwnd);
             let mut rc = RECT::default();
             GetClientRect(hwnd, &mut rc);
             if let Some((page_idx, sc, dark, scroll_y, edits)) = SET_UI.with(|st| {
@@ -2391,9 +2454,10 @@ unsafe fn page_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESUL
                 let w = rc.right - rc.left;
                 let h = rc.bottom - rc.top;
                 if w > 0 && h > 0 {
-                    let hdc_buf = CreateCompatibleDC(hdc);
-                    let hbm = CreateCompatibleBitmap(hdc, w, h);
-                    let old = SelectObject(hdc_buf, hbm);
+                    let Some(buffer) = paint.buffer(w, h) else {
+                        return 0;
+                    };
+                    let hdc_buf = buffer.dc();
 
                     let bg = CreateSolidBrush(col_bg_win(dark));
                     FillRect(hdc_buf, &rc, bg);
@@ -2478,10 +2542,12 @@ unsafe fn page_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESUL
                             let max_s = total_h - SET_PAGE_H;
                             let track_w = spx(4, sc).max(3);
                             let track_x = (rc.right - rc.left) - track_w - spx(3, sc);
-                            let thumb_h = ((h as f32) * (SET_PAGE_H as f32) / (total_h as f32)).round() as i32;
+                            let thumb_h = ((h as f32) * (SET_PAGE_H as f32) / (total_h as f32))
+                                .round() as i32;
                             let thumb_h = thumb_h.clamp(spx(24, sc), h - spx(8, sc));
                             let travel = (h - thumb_h).max(1);
-                            let thumb_y = ((travel as f32) * (scroll_y as f32) / (max_s as f32)).round() as i32;
+                            let thumb_y = ((travel as f32) * (scroll_y as f32) / (max_s as f32))
+                                .round() as i32;
 
                             let bar_col = if dark {
                                 argb(140, 160, 190, 80)
@@ -2504,13 +2570,9 @@ unsafe fn page_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESUL
                         GdipDeleteGraphics(g);
                     }
 
-                    BitBlt(hdc, 0, 0, w, h, hdc_buf, 0, 0, SRCCOPY);
-                    SelectObject(hdc_buf, old);
-                    DeleteObject(hbm);
-                    DeleteDC(hdc_buf);
+                    buffer.present();
                 }
             }
-            EndPaint(hwnd, &ps);
             0
         }
         WM_CTLCOLORSTATIC => {
@@ -2609,7 +2671,8 @@ unsafe fn page_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESUL
                 let view_h = rc.bottom - rc.top;
                 let total_h = page_content_logical_height(idx);
                 let max_s = (total_h - SET_PAGE_H).max(1);
-                let thumb_h = ((view_h as f32) * (SET_PAGE_H as f32) / (total_h as f32)).round() as i32;
+                let thumb_h =
+                    ((view_h as f32) * (SET_PAGE_H as f32) / (total_h as f32)).round() as i32;
                 let thumb_h = thumb_h.clamp(spx(24, sc), view_h - spx(8, sc));
                 let travel = (view_h - thumb_h).max(1);
 
@@ -2696,9 +2759,23 @@ unsafe fn handle_page_command(_page_hwnd: HWND, wp: WPARAM, _lp: LPARAM) {
     }
 
     match id {
-        ID_CHK_TOP | ID_CHK_CLOSE_EXIT | ID_CHK_AUTO_START | ID_CHK_AUTO_HIDE | ID_CHK_SUMMON
-        | ID_CHK_SUMMON_CLEAR | ID_CHK_DBL_CLEAR | ID_CHK_AI | ID_CHK_BAIDU | ID_CHK_SNIP_SUB_WIN
-        | ID_CHK_TEXT_COPY_SAVE | ID_CHK_SNIP_COPY_SAVE => {
+        ID_CHK_CAPTURE_ENABLED | ID_CHK_PAUSE_FULLSCREEN => {
+            if !hwnd_main.is_null() {
+                PostMessageW(hwnd_main, WM_SET_APPLY_SETTINGS, 0, 0);
+            }
+        }
+        ID_CHK_TOP
+        | ID_CHK_CLOSE_EXIT
+        | ID_CHK_AUTO_START
+        | ID_CHK_AUTO_HIDE
+        | ID_CHK_SUMMON
+        | ID_CHK_SUMMON_CLEAR
+        | ID_CHK_DBL_CLEAR
+        | ID_CHK_AI
+        | ID_CHK_BAIDU
+        | ID_CHK_SNIP_SUB_WIN
+        | ID_CHK_TEXT_COPY_SAVE
+        | ID_CHK_SNIP_COPY_SAVE => {
             if id == ID_CHK_SNIP_SUB_WIN {
                 let val = SET_UI.with(|st| {
                     let s = st.borrow();
@@ -2973,13 +3050,7 @@ unsafe fn settings_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LR
                 return 0;
             }
             if pt_in(close_rc, x, y) {
-                KillTimer(hwnd, DEBOUNCE_TIMER_ID);
-                let hwnd_main = SET_UI.with(|st| st.borrow().hwnd_main);
-                if !hwnd_main.is_null() {
-                    PostMessageW(hwnd_main, WM_SET_APPLY_SETTINGS, 0, 0);
-                }
-                ShowWindow(hwnd, SW_HIDE);
-                return 0;
+                return settings_wnd_proc(hwnd, WM_CLOSE, 0, 0);
             }
             for (ci, cat) in DEFAULT_NAV_CATS.iter().enumerate() {
                 if pt_in(nav_item_rect(ci, sc), x, y) {
@@ -3000,7 +3071,24 @@ unsafe fn settings_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LR
             }
             0
         }
+        crate::ui::win32_ui::WM_NCDESTROY => {
+            // 子控件已销毁，此时可以释放它们借用的字体和画刷。
+            SET_UI.with(|st| {
+                let mut s = st.borrow_mut();
+                if s.hwnd_set == hwnd {
+                    release_brushes_and_font(&mut s);
+                    *s = SettingsUiState::default();
+                    DICT_VIEWS.with(|views| *views.borrow_mut() = [None, None, None]);
+                }
+            });
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        crate::ui::win32_ui::WM_DESTROY => {
+            stop_animation(hwnd);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_CLOSE => {
+            stop_animation(hwnd);
             KillTimer(hwnd, DEBOUNCE_TIMER_ID);
             let hwnd_main = SET_UI.with(|st| st.borrow().hwnd_main);
             if !hwnd_main.is_null() {
@@ -3061,13 +3149,22 @@ unsafe fn settings_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LR
                 let sc = SET_UI.with(|st| st.borrow().scale);
                 let nav_w = spx(SET_NAV_W, sc) + 2;
                 let top_h = spx(SET_PAGE_Y, sc);
-                let mut r1 = RECT { left: 0, top: 0, right: nav_w, bottom: 2000 };
-                let mut r2 = RECT { left: 0, top: 0, right: 2000, bottom: top_h };
-                InvalidateRect(hwnd, &mut r1, 0);
-                InvalidateRect(hwnd, &mut r2, 0);
+                let r1 = RECT {
+                    left: 0,
+                    top: 0,
+                    right: nav_w,
+                    bottom: 2000,
+                };
+                let r2 = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 2000,
+                    bottom: top_h,
+                };
+                InvalidateRect(hwnd, &r1, 0);
+                InvalidateRect(hwnd, &r2, 0);
                 if !more {
-                    KillTimer(hwnd, ANIM_TIMER_ID);
-                    crate::ui::win32_ui::timeEndPeriod(1);
+                    stop_animation(hwnd);
                 }
             }
             0
@@ -3080,7 +3177,7 @@ unsafe fn settings_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LR
     }
 }
 
-/// 初始化并预建现代化设置窗口（默认隐藏，打开即秒显）
+/// 首次使用时创建设置窗口，关闭时隐藏并复用。
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn create_settings_window(
     hwnd_main: HWND,
@@ -3266,1117 +3363,8 @@ unsafe extern "system" fn page_wnd_proc_trampoline(
     page_wnd_proc(hwnd, msg, wp, lp)
 }
 
-// ---- 12 页控件工厂与构造 ----
-
-struct PageBuilder {
-    hwnd: HWND,
-    page_idx: usize,
-    sc: f64,
-    is_dark: bool,
-    hwnd_tip: HWND,
-    ctrls: Vec<CtrlStyleMeta>,
-    hotkeys: Vec<HotkeyBoxState>,
-    combos: Vec<(HWND, (i32, i32, i32, i32))>,
-}
-
-impl PageBuilder {
-    fn new(hwnd: HWND, page_idx: usize, sc: f64, is_dark: bool, hwnd_tip: HWND) -> Self {
-        Self {
-            hwnd,
-            page_idx,
-            sc,
-            is_dark,
-            hwnd_tip,
-            ctrls: Vec::new(),
-            hotkeys: Vec::new(),
-            combos: Vec::new(),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn static_txt(
-        &mut self,
-        txt: &str,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        in_card: bool,
-        role: TextRole,
-    ) -> HWND {
-        let cls = utf8_to_wide("STATIC");
-        let wt = utf8_to_wide(txt);
-        let ctrl = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            wt.as_ptr(),
-            WS_CHILD | WS_VISIBLE | 0x2000, // SS_NOPREFIX 避免 & 被识别成快捷键
-            spx(x, self.sc),
-            spx(y, self.sc),
-            spx(w, self.sc),
-            spx(h, self.sc),
-            self.hwnd,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-        );
-        self.ctrls.push(CtrlStyleMeta {
-            hwnd: ctrl,
-            page_idx: self.page_idx,
-            in_card,
-            role,
-            logic_rect: (x, y, w, h),
-            ..Default::default()
-        });
-        ctrl
-    }
-
-    unsafe fn sec_title(&mut self, txt: &str, y: i32) {
-        self.static_txt(
-            &format!("▍ {txt}"),
-            SET_PAD_L + CARD_PAD_X,
-            y,
-            320,
-            24,
-            true,
-            TextRole::Title,
-        );
-    }
-
-    unsafe fn chk(
-        &mut self,
-        txt: &str,
-        id: i32,
-        x: i32,
-        y: i32,
-        w: i32,
-        tip: Option<&str>,
-    ) -> HWND {
-        let cls = utf8_to_wide("BUTTON");
-        let wt = utf8_to_wide(txt);
-        let ctrl = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            wt.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x03,
-            spx(x, self.sc),
-            spx(y, self.sc),
-            spx(w, self.sc),
-            spx(26, self.sc),
-            self.hwnd,
-            id as _,
-            null_mut(),
-            null_mut(),
-        );
-        SetWindowSubclass(ctrl, modern_chk_subclass, 0x4348, 0);
-        if let Some(t) = tip {
-            attach_tooltip(self.hwnd_tip, ctrl, t);
-        }
-        self.ctrls.push(CtrlStyleMeta {
-            hwnd: ctrl,
-            page_idx: self.page_idx,
-            in_card: true,
-            logic_rect: (x, y, w, 26),
-            ..Default::default()
-        });
-        ctrl
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn btn(
-        &mut self,
-        txt: &str,
-        id: i32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        kind: BtnKind,
-    ) -> HWND {
-        let cls = utf8_to_wide("BUTTON");
-        let wt = utf8_to_wide(txt);
-        let ctrl = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            wt.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x0B,
-            spx(x, self.sc),
-            spx(y, self.sc),
-            spx(w, self.sc),
-            spx(h, self.sc),
-            self.hwnd,
-            id as _,
-            null_mut(),
-            null_mut(),
-        );
-        SetWindowSubclass(ctrl, modern_btn_subclass, 0x4254, 0);
-        self.ctrls.push(CtrlStyleMeta {
-            hwnd: ctrl,
-            page_idx: self.page_idx,
-            in_card: true,
-            btn_kind: kind,
-            logic_rect: (x, y, w, h),
-            ..Default::default()
-        });
-        ctrl
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn edit(
-        &mut self,
-        id: i32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        extra_style: DWORD,
-        tip: Option<&str>,
-    ) -> HWND {
-        let cls = utf8_to_wide("EDIT");
-        let empty = utf8_to_wide("");
-        let ctrl = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            empty.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | extra_style,
-            spx(x, self.sc),
-            spx(y, self.sc),
-            spx(w, self.sc),
-            spx(h, self.sc),
-            self.hwnd,
-            id as _,
-            null_mut(),
-            null_mut(),
-        );
-        SendMessageW(
-            ctrl,
-            EM_SETMARGINS,
-            EC_LEFTMARGIN | EC_RIGHTMARGIN,
-            (6 << 16) | 6,
-        );
-        SetWindowSubclass(ctrl, edit_focus_subclass, 0x4544, 0);
-        if let Some(t) = tip {
-            attach_tooltip(self.hwnd_tip, ctrl, t);
-        }
-        self.ctrls.push(CtrlStyleMeta {
-            hwnd: ctrl,
-            page_idx: self.page_idx,
-            in_card: true,
-            is_edit_or_hk: true,
-            logic_rect: (x, y, w, h),
-            ..Default::default()
-        });
-        ctrl
-    }
-
-    unsafe fn hotkey_box(
-        &mut self,
-        id: i32,
-        x: i32,
-        y: i32,
-        w: i32,
-        hk_idx: usize,
-        is_mirror: bool,
-    ) -> HWND {
-        let cls = utf8_to_wide("EDIT");
-        let empty = utf8_to_wide("");
-        let ctrl = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            empty.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_READONLY | 0x01, // ES_CENTER
-            spx(x, self.sc),
-            spx(y, self.sc),
-            spx(w, self.sc),
-            spx(28, self.sc),
-            self.hwnd,
-            id as _,
-            null_mut(),
-            null_mut(),
-        );
-        SetWindowSubclass(ctrl, hotkey_edit_subclass, 0x484B, 0);
-        self.ctrls.push(CtrlStyleMeta {
-            hwnd: ctrl,
-            page_idx: self.page_idx,
-            in_card: true,
-            is_edit_or_hk: true,
-            logic_rect: (x, y, w, 28),
-            ..Default::default()
-        });
-        self.hotkeys.push(HotkeyBoxState {
-            hwnd: ctrl,
-            mod_orig: 0,
-            vk: 0,
-            is_snip_mirror: is_mirror,
-            hk_idx,
-        });
-        ctrl
-    }
-
-    unsafe fn combo(
-        &mut self,
-        id: i32,
-        x: i32,
-        y: i32,
-        w: i32,
-        items: &[&str],
-        tip: Option<&str>,
-    ) -> HWND {
-        let cls = utf8_to_wide("COMBOBOX");
-        let empty = utf8_to_wide("");
-        let ctrl = CreateWindowExW(
-            0,
-            cls.as_ptr(),
-            empty.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
-            spx(x, self.sc),
-            spx(y, self.sc),
-            spx(w, self.sc),
-            spx(200, self.sc),
-            self.hwnd,
-            id as _,
-            null_mut(),
-            null_mut(),
-        );
-        for it in items {
-            let wi = utf8_to_wide(it);
-            SendMessageW(ctrl, CB_ADDSTRING, 0, wi.as_ptr() as LPARAM);
-        }
-        set_control_theme(ctrl, if self.is_dark { "DarkMode_CFD" } else { "CFD" });
-        if let Some(t) = tip {
-            attach_tooltip(self.hwnd_tip, ctrl, t);
-        }
-        self.combos.push((ctrl, (x, y, w, 200)));
-        ctrl
-    }
-
-    fn flush(self) {
-        SET_UI.with(|st| {
-            let mut s = st.borrow_mut();
-            s.ctrls.extend(self.ctrls);
-            s.hotkeys.extend(self.hotkeys);
-            s.combos.extend(self.combos);
-        });
-    }
-}
-
-unsafe fn build_all_pages(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark: bool) {
-    let cx = SET_PAD_L + CARD_PAD_X;
-
-    // ---- Page 0: 常规 - 基本 ----
-    let mut p0 = PageBuilder::new(pages[0], 0, sc, is_dark, hwnd_tip);
-    p0.sec_title("窗口与退出", 26);
-    let chk_top = p0.chk(
-        "软件窗口永远在最上面",
-        ID_CHK_TOP,
-        cx,
-        58,
-        INNER_W,
-        Some("开启后翻译主窗口始终置顶显示在其他窗口上方"),
-    );
-    let chk_close_exit = p0.chk(
-        "点击关闭直接退出程序",
-        ID_CHK_CLOSE_EXIT,
-        cx,
-        94,
-        INNER_W,
-        Some("开启：点右上角关闭直接退出；关闭：隐藏到系统托盘"),
-    );
-    p0.sec_title("启动与托盘", 168);
-    let chk_auto_start = p0.chk(
-        "开机自动启动快译NG",
-        ID_CHK_AUTO_START,
-        cx,
-        200,
-        INNER_W,
-        Some("写入当前用户启动项，登录 Windows 时自动运行"),
-    );
-    let chk_auto_hide = p0.chk(
-        "开机启动后隐藏到托盘",
-        ID_CHK_AUTO_HIDE,
-        cx,
-        236,
-        INNER_W,
-        Some("仅在开启“开机自动启动”后生效，开机后直接静默隐藏到托盘"),
-    );
-    p0.static_txt(
-        "所有设置修改后立即生效并自动保存，无需点击保存按钮。",
-        SET_PAD_L + 4,
-        300,
-        SET_CONT_W - 8,
-        22,
-        false,
-        TextRole::Hint,
-    );
-    p0.flush();
-
-    // ---- Page 1: 常规 - 界面 ----
-    let mut p1 = PageBuilder::new(pages[1], 1, sc, is_dark, hwnd_tip);
-    p1.sec_title("外观与缩放", 26);
-    p1.static_txt("界面主题", cx, 62, 82, 22, true, TextRole::Normal);
-    let cmb_theme = p1.combo(ID_CMB_THEME, cx + 90, 58, 148, &THEME_PRESETS, None);
-    p1.static_txt("字体缩放", cx, 104, 82, 22, true, TextRole::Normal);
-    let scale_labels: Vec<String> = UI_SCALE_PRESETS.iter().map(|p| format!("{p}%")).collect();
-    let scale_refs: Vec<&str> = scale_labels.iter().map(String::as_str).collect();
-    let cmb_scale = p1.combo(
-        ID_CMB_SCALE,
-        cx + 90,
-        100,
-        148,
-        &scale_refs,
-        Some("独立于系统 DPI，整窗按所选百分比等比缩放"),
-    );
-    p1.static_txt(
-        "实时等比缩放翻译窗与设置窗",
-        cx + 252,
-        104,
-        250,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    let chk_anim = p1.chk(
-        "启用界面切换与悬停动效",
-        ID_CHK_ANIM,
-        cx,
-        144,
-        INNER_W,
-        Some("关闭后切页、开关和悬停将立即响应，无过渡动画"),
-    );
-    p1.sec_title("主窗口尺寸", 214);
-    p1.static_txt("窗口大小", cx, 252, 82, 22, true, TextRole::Normal);
-    let edt_win_w = p1.edit(ID_EDT_WIN_W, cx + 90, 248, 74, 28, ES_NUMBER, None);
-    p1.static_txt("×", cx + 172, 252, 16, 22, true, TextRole::Hint);
-    let edt_win_h = p1.edit(ID_EDT_WIN_H, cx + 194, 248, 74, 28, ES_NUMBER, None);
-    p1.static_txt("像素", cx + 276, 252, 44, 22, true, TextRole::Hint);
-    p1.btn(
-        "恢复默认",
-        ID_BTN_RESET_SIZE,
-        cx + 332,
-        248,
-        96,
-        28,
-        BtnKind::Normal,
-    );
-    p1.flush();
-
-    // ---- Page 2: 常规 - 行为 ----
-    let mut p2 = PageBuilder::new(pages[2], 2, sc, is_dark, hwnd_tip);
-    p2.sec_title("召唤、输入与复制行为", 26);
-    let chk_summon = p2.chk(
-        "热键召唤窗口时出现在鼠标旁边",
-        ID_CHK_SUMMON,
-        cx,
-        60,
-        INNER_W,
-        Some("按全局热键显示窗口时，自动定位到当前鼠标光标附近"),
-    );
-    let chk_summon_clear = p2.chk(
-        "热键召唤窗口时清空输入区和结果区",
-        ID_CHK_SUMMON_CLEAR,
-        cx,
-        98,
-        INNER_W,
-        Some("按全局热键召唤主窗口时，自动清空上次的输入与翻译结果"),
-    );
-    let chk_dbl_clear = p2.chk(
-        "双击输入区＝清空输入区",
-        ID_CHK_DBL_CLEAR,
-        cx,
-        136,
-        INNER_W,
-        Some("开启：双击输入区清空内容；关闭：双击直接按命名规则生成并复制变量名"),
-    );
-    let chk_text_copy_save = p2.chk(
-        "复制文本时自动保存到 copied.txt",
-        ID_CHK_TEXT_COPY_SAVE,
-        cx,
-        174,
-        INNER_W,
-        Some("命名复制、截图译文/原文复制时，自动追加到 缓存目录\\copied.txt（带时间戳）；缓存目录在「存储」页设置"),
-    );
-    p2.flush();
-
-    // ---- Page 3: 翻译接口 ----
-    let mut p3 = PageBuilder::new(pages[3], 3, sc, is_dark, hwnd_tip);
-    let chk_ai = p3.chk("AI 接口（OpenAI 格式）", ID_CHK_AI, cx, 26, 228, None);
-    let preset_names: Vec<&str> = AI_PRESETS.iter().map(|p| p.name).collect();
-    let cmb_ai_preset = p3.combo(ID_CMB_AI_PRESET, cx + 236, 24, 142, &preset_names, None);
-    p3.static_txt("地址可带 /v1", cx + 386, 28, 120, 22, true, TextRole::Hint);
-    let edt_ai_url = p3.edit(ID_EDT_AI_URL, cx, 64, 250, 28, 0, None);
-    p3.static_txt("密钥", cx + 258, 68, 36, 22, true, TextRole::Normal);
-    let edt_ai_key = p3.edit(ID_EDT_AI_KEY, cx + 298, 64, 150, 28, ES_PASSWORD, None);
-    let btn_toggle_ai_key = p3.btn(
-        "显示",
-        ID_BTN_TOGGLE_AI_KEY,
-        cx + 456,
-        64,
-        56,
-        28,
-        BtnKind::Normal,
-    );
-    p3.static_txt("模型", cx, 108, 40, 22, true, TextRole::Normal);
-    let edt_ai_model = p3.edit(ID_EDT_AI_MODEL, cx + 46, 104, 204, 28, 0, None);
-
-    let chk_baidu = p3.chk(
-        "百度翻译开放平台（fanyi-api.baidu.com）",
-        ID_CHK_BAIDU,
-        cx,
-        180,
-        INNER_W,
-        None,
-    );
-    p3.static_txt("AppID", cx, 220, 56, 22, true, TextRole::Normal);
-    let edt_baidu_appid = p3.edit(ID_EDT_BAIDU_APPID, cx + 60, 216, 150, 28, 0, None);
-    p3.static_txt("密钥", cx + 218, 220, 38, 22, true, TextRole::Normal);
-    let edt_baidu_key = p3.edit(ID_EDT_BAIDU_KEY, cx + 260, 216, 188, 28, ES_PASSWORD, None);
-    let btn_toggle_baidu_key = p3.btn(
-        "显示",
-        ID_BTN_TOGGLE_BAIDU_KEY,
-        cx + 456,
-        216,
-        56,
-        28,
-        BtnKind::Normal,
-    );
-    p3.static_txt(
-        "接口地址（可选，默认官方）",
-        cx,
-        260,
-        226,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    let edt_baidu_url = p3.edit(ID_EDT_BAIDU_URL, cx + 234, 256, INNER_W - 234, 28, 0, None);
-
-    p3.static_txt(
-        "翻译顺序：AI → 百度 → 必应免费（未启用或失败自动回退）。",
-        cx,
-        338,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p3.static_txt(
-        "单词词典始终走必应；百度免费版每秒 1 次、每月 5 万字符。",
-        cx,
-        366,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p3.static_txt(
-        "Ollama 本地无需密钥；百度需开通“通用文本翻译”权限。",
-        cx,
-        394,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p3.flush();
-
-    // ---- Page 4: 命名 - 命名规则 ----
-    let mut p4 = PageBuilder::new(pages[4], 4, sc, is_dark, hwnd_tip);
-    p4.sec_title("词序与动词风格", 26);
-    p4.static_txt("词序模式", cx, 62, 82, 22, true, TextRole::Normal);
-    let cmb_word_order = p4.combo(
-        ID_CMB_WORD_ORDER,
-        cx + 90,
-        58,
-        282,
-        &WORD_ORDER_PRESETS,
-        Some("控制变量与函数命名中名词与动词/状态的排列顺序"),
-    );
-    p4.static_txt("切换立即生效", cx + 382, 62, 130, 22, true, TextRole::Hint);
-    p4.static_txt("动词缩写", cx, 104, 82, 22, true, TextRole::Normal);
-    let cmb_verb_form = p4.combo(
-        ID_CMB_VERB_FORM,
-        cx + 90,
-        100,
-        282,
-        &VERB_FORM_PRESETS,
-        Some("选择动词与完成态缩写风格，可在「缩略词」页微调"),
-    );
-    p4.static_txt("缩略词页可微调", cx + 382, 104, 130, 22, true, TextRole::Hint);
-    let lbl_naming_preview_1 = p4.static_txt(
-        "示例：接受的数据 → dataRcvd  |  串口接收的数据 → uartDataRcvd",
-        cx,
-        144,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    let lbl_naming_preview_2 = p4.static_txt(
-        "函数/容器：读取温度 → tempRead  |  接收缓冲区 → recvBuf",
-        cx,
-        168,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-
-    p4.sec_title("命名缩减预算", 224);
-    p4.static_txt("最大词数", cx, 264, 96, 22, true, TextRole::Normal);
-    let edt_max_words = p4.edit(ID_EDT_MAX_WORDS, cx + 104, 260, 72, 28, ES_NUMBER, None);
-    p4.static_txt(
-        "默认 4，超出自动按优先级裁剪（1~16）",
-        cx + 190,
-        264,
-        316,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p4.static_txt("最大字符数", cx, 306, 96, 22, true, TextRole::Normal);
-    let edt_max_chars = p4.edit(ID_EDT_MAX_CHARS, cx + 104, 302, 72, 28, ES_NUMBER, None);
-    p4.static_txt(
-        "默认 40，超长时优先触发词尾缩写（8~128）",
-        cx + 190,
-        306,
-        316,
-        22,
-        true,
-        TextRole::Hint,
-    );
-
-    p4.sec_title("规则优先级说明", 374);
-    p4.static_txt(
-        "优先级：自定义忽略词 ＞ 自定义缩略词 ＞ 常用词库 ＞ 内置规则",
-        cx,
-        408,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p4.static_txt(
-        "命名风格（snake_case / 驼峰法）与命名对象请在主窗口工具栏直接切换。",
-        cx,
-        436,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p4.flush();
-
-    // ---- Pages 5/6/7: 缩略词 / 忽略词 / 常用词 ----
-    let mut p5 = PageBuilder::new(pages[5], 5, sc, is_dark, hwnd_tip);
-    p5.static_txt(
-        "原词 → 缩写，例 Initialization → Init（内置已列出）",
-        cx,
-        18,
-        INNER_W,
-        22,
-        true,
-        TextRole::Normal,
-    );
-    p5.static_txt(
-        "可改可删：删行＝该词不再缩写；空白行忽略，点击「应用本页」生效。",
-        cx,
-        46,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p5.flush();
-    let dl_abbr = DictListView::create(
-        pages[5],
-        DICT_BASE_ABBR,
-        DictKind::Abbr,
-        "",
-        "",
-        "搜索原词或缩写…",
-        "原词",
-        "缩写",
-        sc,
-        is_dark,
-    );
-    SET_UI.with(|st| {
-        let mut s = st.borrow_mut();
-        for b in [dl_abbr.btn_clear, dl_abbr.btn_add, dl_abbr.btn_apply] {
-            SetWindowSubclass(b, modern_btn_subclass, 0x4254, 0);
-            s.ctrls.push(CtrlStyleMeta {
-                hwnd: b,
-                page_idx: 5,
-                in_card: false,
-                btn_kind: if b == dl_abbr.btn_apply {
-                    BtnKind::Primary
-                } else {
-                    BtnKind::Normal
-                },
-                ..Default::default()
-            });
-        }
-        for b in dl_abbr.del_btns {
-            SetWindowSubclass(b, modern_btn_subclass, 0x4254, 0);
-            s.ctrls.push(CtrlStyleMeta {
-                hwnd: b,
-                page_idx: 5,
-                in_card: false,
-                btn_kind: BtnKind::Danger,
-                ..Default::default()
-            });
-        }
-        for lbl in [dl_abbr.lbl_status, dl_abbr.lbl_eq] {
-            if !lbl.is_null() {
-                s.ctrls.push(CtrlStyleMeta {
-                    hwnd: lbl,
-                    page_idx: 5,
-                    in_card: false,
-                    role: TextRole::Hint,
-                    ..Default::default()
-                });
-            }
-        }
-    });
-    DICT_VIEWS.with(|dv| dv.borrow_mut()[0] = Some(dl_abbr));
-
-    let mut p6 = PageBuilder::new(pages[6], 6, sc, is_dark, hwnd_tip);
-    p6.static_txt(
-        "每行一个英文单词，生成命名时直接删掉（内置泛词已列出）",
-        cx,
-        18,
-        INNER_W,
-        22,
-        true,
-        TextRole::Normal,
-    );
-    p6.static_txt(
-        "删掉某行＝保留该词；中文先经内置词表转英文再判断，点击「应用本页」生效。",
-        cx,
-        46,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p6.flush();
-    let dl_ignore = DictListView::create(
-        pages[6],
-        DICT_BASE_IGNORE,
-        DictKind::Ignore,
-        "",
-        "",
-        "搜索忽略词…",
-        "英文单词",
-        "",
-        sc,
-        is_dark,
-    );
-    SET_UI.with(|st| {
-        let mut s = st.borrow_mut();
-        for b in [dl_ignore.btn_clear, dl_ignore.btn_add, dl_ignore.btn_apply] {
-            SetWindowSubclass(b, modern_btn_subclass, 0x4254, 0);
-            s.ctrls.push(CtrlStyleMeta {
-                hwnd: b,
-                page_idx: 6,
-                in_card: false,
-                btn_kind: if b == dl_ignore.btn_apply {
-                    BtnKind::Primary
-                } else {
-                    BtnKind::Normal
-                },
-                ..Default::default()
-            });
-        }
-        for b in dl_ignore.del_btns {
-            SetWindowSubclass(b, modern_btn_subclass, 0x4254, 0);
-            s.ctrls.push(CtrlStyleMeta {
-                hwnd: b,
-                page_idx: 6,
-                in_card: false,
-                btn_kind: BtnKind::Danger,
-                ..Default::default()
-            });
-        }
-        if !dl_ignore.lbl_status.is_null() {
-            s.ctrls.push(CtrlStyleMeta {
-                hwnd: dl_ignore.lbl_status,
-                page_idx: 6,
-                in_card: false,
-                role: TextRole::Hint,
-                ..Default::default()
-            });
-        }
-    });
-    DICT_VIEWS.with(|dv| dv.borrow_mut()[1] = Some(dl_ignore));
-
-    let mut p7 = PageBuilder::new(pages[7], 7, sc, is_dark, hwnd_tip);
-    p7.static_txt(
-        "每行一条：中文 → 英文词库，例 串口 → uart（内置已列出）",
-        cx,
-        18,
-        INNER_W,
-        22,
-        true,
-        TextRole::Normal,
-    );
-    p7.static_txt(
-        "改英文＝覆盖内置映射，删行＝停用；可加全新词条，点击「应用本页」生效。",
-        cx,
-        46,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    p7.flush();
-    let dl_pref = DictListView::create(
-        pages[7],
-        DICT_BASE_PREF,
-        DictKind::Preferred,
-        "",
-        "",
-        "搜索中文或英文…",
-        "中文词",
-        "英文词",
-        sc,
-        is_dark,
-    );
-    SET_UI.with(|st| {
-        let mut s = st.borrow_mut();
-        for b in [dl_pref.btn_clear, dl_pref.btn_add, dl_pref.btn_apply] {
-            SetWindowSubclass(b, modern_btn_subclass, 0x4254, 0);
-            s.ctrls.push(CtrlStyleMeta {
-                hwnd: b,
-                page_idx: 7,
-                in_card: false,
-                btn_kind: if b == dl_pref.btn_apply {
-                    BtnKind::Primary
-                } else {
-                    BtnKind::Normal
-                },
-                ..Default::default()
-            });
-        }
-        for b in dl_pref.del_btns {
-            SetWindowSubclass(b, modern_btn_subclass, 0x4254, 0);
-            s.ctrls.push(CtrlStyleMeta {
-                hwnd: b,
-                page_idx: 7,
-                in_card: false,
-                btn_kind: BtnKind::Danger,
-                ..Default::default()
-            });
-        }
-        for lbl in [dl_pref.lbl_status, dl_pref.lbl_eq] {
-            if !lbl.is_null() {
-                s.ctrls.push(CtrlStyleMeta {
-                    hwnd: lbl,
-                    page_idx: 7,
-                    in_card: false,
-                    role: TextRole::Hint,
-                    ..Default::default()
-                });
-            }
-        }
-    });
-    DICT_VIEWS.with(|dv| dv.borrow_mut()[2] = Some(dl_pref));
-
-    // ---- Page 8: 截屏与贴图 ----
-    let mut p8 = PageBuilder::new(pages[8], 8, sc, is_dark, hwnd_tip);
-    p8.sec_title("截屏与贴图快捷键", 22);
-    let snip_specs = [
-        ("区域截屏（含工具栏）", 50, ID_HK_SNIP_CAPTURE, 5usize),
-        ("贴图到屏幕", 84, ID_HK_SNIP_PIN, 6usize),
-        ("直接截图翻译", 118, ID_HK_SNIP_TRANS, 4usize),
-    ];
-    let mut lbl_snip_hk_status = [null_mut(); 3];
-    for (i, (label, y, cid, hidx)) in snip_specs.into_iter().enumerate() {
-        p8.static_txt(label, cx, y + 4, 166, 22, true, TextRole::Normal);
-        p8.hotkey_box(cid, cx + 172, y, 206, hidx, true);
-        lbl_snip_hk_status[i] = p8.static_txt("", cx + 388, y + 4, 120, 22, true, TextRole::Hint);
-    }
-    p8.sec_title("截图默认保存位置", 178);
-    p8.static_txt(
-        "F2 翻译选区 · Ctrl+S 另存 · Ctrl+Shift+S 快速保存 · Ctrl+C 复制 · 贴图内 Ctrl+左键 划字复制",
-        cx,
-        206,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    let edt_snip_dir = p8.edit(
-        ID_EDT_SNIP_DIR,
-        cx,
-        234,
-        INNER_W - 196,
-        28,
-        0,
-        Some("Ctrl+Shift+S 快速保存与「复制图片自动保存」都存到此目录"),
-    );
-    p8.btn(
-        "选择目录",
-        ID_BTN_BROWSE_SNIP,
-        cx + INNER_W - 186,
-        234,
-        88,
-        28,
-        BtnKind::Normal,
-    );
-    p8.btn(
-        "打开目录",
-        ID_BTN_OPEN_SNIP,
-        cx + INNER_W - 90,
-        234,
-        90,
-        28,
-        BtnKind::Normal,
-    );
-    let chk_snip_copy_save = p8.chk(
-        "复制图片时自动保存 PNG 到该目录",
-        ID_CHK_SNIP_COPY_SAVE,
-        cx,
-        266,
-        INNER_W,
-        Some("截图「完成」复制、贴图/结果窗「复制图片」、划字空白处单击复制整图时，自动按时间戳命名保存 PNG；同秒多次复制自动加序号"),
-    );
-    p8.sec_title("截屏选项与操作说明", 326);
-    let chk_snip_sub_win = p8.chk(
-        "自动识别窗口子分区（顶部工具栏/分区与整窗切换）",
-        ID_CHK_SNIP_SUB_WIN,
-        cx,
-        352,
-        INNER_W,
-        Some("启用后截屏可自动识别窗口内部工具栏与各子分区，随时可通过滚轮或Tab键切换整窗；取消勾选则只选取大窗口"),
-    );
-    p8.static_txt(
-        "• 截屏选区：自动识窗、8向调框、放大镜取色（单按 C 复制色值）",
-        cx,
-        378,
-        INNER_W,
-        20,
-        true,
-        TextRole::Hint,
-    );
-    p8.static_txt(
-        "• 快捷操作：滚轮或Tab切换整窗与分区、Ctrl+C复制、Ctrl+S保存",
-        cx,
-        398,
-        INNER_W,
-        20,
-        true,
-        TextRole::Hint,
-    );
-    p8.static_txt(
-        "• 标注工具：框/圆/线/箭头/画笔/荧光笔/序号/文字/马赛克/模糊",
-        cx,
-        418,
-        INNER_W,
-        20,
-        true,
-        TextRole::Hint,
-    );
-    p8.static_txt(
-        "• 屏幕贴图：支持图文贴图、多图置顶、滚轮缩放与透明度调节",
-        cx,
-        438,
-        INNER_W,
-        20,
-        true,
-        TextRole::Hint,
-    );
-    let btn_try_capture = p8.btn(
-        "立即截屏 (F1)",
-        ID_BTN_TRY_CAPTURE,
-        cx,
-        472,
-        200,
-        32,
-        BtnKind::Primary,
-    );
-    let btn_try_pin = p8.btn(
-        "剪贴板贴图 (F3)",
-        ID_BTN_TRY_PIN,
-        cx + 214,
-        472,
-        200,
-        32,
-        BtnKind::Normal,
-    );
-    p8.btn(
-        "直接截图翻译",
-        ID_BTN_TRY_SNIP,
-        cx,
-        512,
-        200,
-        32,
-        BtnKind::Normal,
-    );
-    p8.btn(
-        "关闭所有贴图",
-        ID_BTN_CLOSE_PINS,
-        cx + 214,
-        512,
-        200,
-        32,
-        BtnKind::Danger,
-    );
-    p8.flush();
-
-    // ---- Page 9: 控制（全局快捷键） ----
-    let mut p9 = PageBuilder::new(pages[9], 9, sc, is_dark, hwnd_tip);
-    let hk_specs = [
-        ("显示/隐藏快译", 24),
-        ("上一个历史记录", 66),
-        ("下一个历史记录", 108),
-        ("复制单词", 150),
-        ("直接截图翻译", 192),
-        ("截屏（含工具栏）", 234),
-        ("贴图到屏幕", 276),
-    ];
-    let mut lbl_hk_status = [null_mut(); 7];
-    for (i, (label, y)) in hk_specs.into_iter().enumerate() {
-        p9.static_txt(label, cx, y + 4, 166, 24, true, TextRole::Normal);
-        p9.hotkey_box(ID_HK_CTRL_BASE + (i as i32), cx + 172, y, 206, i, false);
-        lbl_hk_status[i] = p9.static_txt("", cx + 388, y + 4, 120, 24, true, TextRole::Hint);
-    }
-    p9.static_txt(
-        "按下组合键立即生效，按 Esc/Backspace 清空，红框表示被占用。",
-        cx,
-        322,
-        INNER_W,
-        24,
-        true,
-        TextRole::Hint,
-    );
-    p9.btn(
-        "恢复默认热键",
-        ID_BTN_RESET_HOTKEYS,
-        cx + 172,
-        358,
-        128,
-        32,
-        BtnKind::Normal,
-    );
-    p9.flush();
-
-    // ---- Page 10: 存储 ----
-    let mut p10 = PageBuilder::new(pages[10], 10, sc, is_dark, hwnd_tip);
-    p10.sec_title("缓存目录与查询历史", 26);
-    p10.static_txt(
-        "查询历史（上限 200 条）和运行日志保存在此目录，修改后立即生效。",
-        cx,
-        56,
-        INNER_W,
-        22,
-        true,
-        TextRole::Hint,
-    );
-    let edt_cache = p10.edit(
-        ID_EDT_CACHE,
-        cx,
-        92,
-        INNER_W - 108,
-        28,
-        0,
-        Some("存放查询历史（history.txt）与运行日志（run.log）的目录"),
-    );
-    p10.btn(
-        "打开目录",
-        ID_BTN_OPEN_CACHE,
-        cx + INNER_W - 96,
-        92,
-        96,
-        28,
-        BtnKind::Normal,
-    );
-    p10.flush();
-
-    // ---- Page 11: 关于 ----
-    let mut p11 = PageBuilder::new(pages[11], 11, sc, is_dark, hwnd_tip);
-    p11.sec_title("快译NG", 28);
-    let lbl_update_status = p11.static_txt(
-        &format!("当前版本 v{APP_VERSION}"),
-        cx,
-        62,
-        INNER_W,
-        24,
-        true,
-        TextRole::Normal,
-    );
-    p11.static_txt(
-        "轻量级 Windows 单文件翻译与编程命名工具（纯 Rust 原生实现）。",
-        cx,
-        94,
-        INNER_W,
-        24,
-        true,
-        TextRole::Hint,
-    );
-    let btn_check_update = p11.btn(
-        "检查更新",
-        ID_BTN_CHECK_UPDATE,
-        cx,
-        142,
-        104,
-        32,
-        BtnKind::Primary,
-    );
-    p11.btn(
-        "GitHub 主页",
-        ID_BTN_OPEN_REPO,
-        cx + 116,
-        142,
-        116,
-        32,
-        BtnKind::Normal,
-    );
-    p11.flush();
-
-    SET_UI.with(|st| {
-        let mut s = st.borrow_mut();
-        s.chk_top = chk_top;
-        s.chk_close_exit = chk_close_exit;
-        s.chk_auto_start = chk_auto_start;
-        s.chk_auto_hide = chk_auto_hide;
-        s.cmb_theme = cmb_theme;
-        s.cmb_scale = cmb_scale;
-        s.chk_anim = chk_anim;
-        s.edt_win_w = edt_win_w;
-        s.edt_win_h = edt_win_h;
-        s.chk_summon = chk_summon;
-        s.chk_summon_clear = chk_summon_clear;
-        s.chk_dbl_clear = chk_dbl_clear;
-        s.chk_text_copy_save = chk_text_copy_save;
-        s.chk_ai = chk_ai;
-        s.cmb_ai_preset = cmb_ai_preset;
-        s.edt_ai_url = edt_ai_url;
-        s.edt_ai_key = edt_ai_key;
-        s.btn_toggle_ai_key = btn_toggle_ai_key;
-        s.edt_ai_model = edt_ai_model;
-        s.chk_baidu = chk_baidu;
-        s.edt_baidu_appid = edt_baidu_appid;
-        s.edt_baidu_key = edt_baidu_key;
-        s.btn_toggle_baidu_key = btn_toggle_baidu_key;
-        s.edt_baidu_url = edt_baidu_url;
-        s.edt_max_words = edt_max_words;
-        s.edt_max_chars = edt_max_chars;
-        s.cmb_word_order = cmb_word_order;
-        s.cmb_verb_form = cmb_verb_form;
-        s.lbl_naming_preview_1 = lbl_naming_preview_1;
-        s.lbl_naming_preview_2 = lbl_naming_preview_2;
-        s.chk_snip_sub_win = chk_snip_sub_win;
-        s.chk_snip_copy_save = chk_snip_copy_save;
-        s.edt_snip_dir = edt_snip_dir;
-        s.lbl_snip_hk_status = lbl_snip_hk_status;
-        s.lbl_hk_status = lbl_hk_status;
-        s.btn_try_capture = btn_try_capture;
-        s.btn_try_pin = btn_try_pin;
-        s.edt_cache = edt_cache;
-        s.lbl_update_status = lbl_update_status;
-        s.btn_check_update = btn_check_update;
-    });
-}
+mod pages;
+use pages::build_all_pages;
 
 #[cfg(test)]
 mod tests {
@@ -4399,5 +3387,136 @@ mod tests {
         let r6 = nav_item_rect(6, 1.0);
         assert!(r6.bottom < SET_WIN_H);
         assert!(r0.right < SET_NAV_W);
+    }
+
+    #[test]
+    #[ignore = "需要 Windows 桌面，单独运行"]
+    fn hidden_settings_pages_roundtrip() {
+        use crate::ui::win32_ui::{init_ui_libraries, shutdown_gdiplus, DestroyWindow, IsWindow};
+        init_ui_libraries();
+        let dir = std::env::temp_dir().join(format!("kuaiyi-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut settings = AppSettings::with_defaults(&dir);
+        settings.anim_enabled = false;
+        settings.ai_url = "http://127.0.0.1:8080".into();
+        settings.ai_key = "mock-123".into();
+        settings.max_words = 6;
+        settings.capture.enabled = false;
+        settings.capture.pause_fullscreen = true;
+        let hwnd = create_settings_window(null_mut(), &dir, &settings, false);
+        assert!(!hwnd.is_null());
+        for page in 0..12 {
+            select_settings_tab(page);
+            SET_UI.with(|st| {
+                let s = st.borrow();
+                assert_eq!(s.cur_page, page);
+                assert_ne!(unsafe { IsWindow(s.page_hwnds[page]) }, 0);
+            });
+        }
+        if std::env::var_os("KUAIYI_PAINT_STRESS").is_some() {
+            stress_hidden_paint(hwnd);
+        }
+        let mut copy = AppSettings::with_defaults(&dir);
+        collect_settings_from_ui(&mut copy);
+        assert_eq!(copy.max_words, settings.max_words);
+        assert_eq!(copy.capture, settings.capture);
+        assert_eq!(copy.ai_url, settings.ai_url);
+        assert_eq!(copy.ai_key, settings.ai_key);
+        let before_destroy = gdi_count();
+        let released_before = releases();
+        unsafe {
+            assert_ne!(DestroyWindow(hwnd), 0);
+        }
+        let after_destroy = gdi_count();
+        SET_UI.with(|st| {
+            let s = st.borrow();
+            assert!(
+                s.hwnd_set.is_null()
+                    && s.hfont_main.is_null()
+                    && s.br_page.is_null()
+                    && s.br_card.is_null()
+                    && s.br_edit.is_null()
+            );
+        });
+        if std::env::var_os("KUAIYI_PAINT_STRESS").is_some() {
+            eprintln!("GDI before_destroy={before_destroy} after_destroy={after_destroy}");
+            eprintln!("successful releases={}", releases() - released_before);
+            assert_eq!(releases() - released_before, 4);
+            let mut counts = Vec::new();
+            for _ in 0..10 {
+                let hwnd = create_settings_window(null_mut(), &dir, &settings, false);
+                assert!(!hwnd.is_null());
+                let prior = releases();
+                unsafe {
+                    assert_ne!(DestroyWindow(hwnd), 0);
+                }
+                assert_eq!(releases() - prior, 4);
+                counts.push(gdi_count());
+            }
+            eprintln!("after 10 recreate/destroy cycles {counts:?}");
+            assert!(counts[9] <= counts[0] + 1);
+        }
+        shutdown_gdiplus();
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    // 仅在独立测试进程中测量，避免其他窗口的 GDI 资源影响计数。
+    static RELEASED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    pub(super) fn record_release(ok: bool) {
+        if ok {
+            RELEASED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fn releases() -> usize {
+        RELEASED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn gdi_count() -> u32 {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetGuiResources(process: *mut c_void, flag: u32) -> u32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+        }
+        unsafe { GetGuiResources(GetCurrentProcess(), 0) }
+    }
+    fn stress_hidden_paint(hwnd: HWND) {
+        let count = gdi_count;
+        let loops = std::env::var("KUAIYI_PAINT_STRESS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(100)
+            .clamp(1, 10000);
+        let start = std::time::Instant::now();
+        let draw_cycle = || {
+            for page in 0..12 {
+                select_settings_tab(page);
+                let child = SET_UI.with(|st| st.borrow().page_hwnds[page]);
+                // SAFETY: 测试窗口和全部子页都在当前线程上，外层测试负责销毁。
+                unsafe {
+                    for target in [hwnd, child] {
+                        InvalidateRect(target, null(), 0);
+                        crate::ui::win32_ui::SendMessageW(target, WM_PAINT, 0, 0);
+                    }
+                }
+            }
+        };
+        SET_UI.with(|st| st.borrow_mut().anim_enabled = true);
+        draw_cycle();
+        let initial = count();
+        assert!(initial > 0);
+        let mut peak = initial;
+        for _ in 0..loops {
+            draw_cycle();
+            peak = peak.max(count());
+        }
+        hide_settings_window();
+        SET_UI.with(|st| assert!(st.borrow().animation_period.is_none()));
+        let final_count = count();
+        eprintln!(
+            "paint cycles={loops} pages={} duration={:?} GDI initial={initial} peak={peak} final={final_count}", loops*12,start.elapsed()
+        );
+        assert!(final_count <= initial + 2);
     }
 }
