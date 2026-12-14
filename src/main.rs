@@ -7,7 +7,7 @@ use kuaiyi_ng::core::hist::History;
 use kuaiyi_ng::core::log::{log_install_crash_filter, log_open, log_write};
 use kuaiyi_ng::core::str_util::{has_cjk, utf8_to_wide};
 mod app;
-use app::{TransJobResult, TranslationState};
+use app::{daily_action, CopyTrigger, DailyAction, TransJobResult, TranslationState};
 use kuaiyi_ng::core::update::{check_update, download_update};
 use kuaiyi_ng::core::{FY_AUTO, FY_FMT_SNAKE};
 use kuaiyi_ng::naming_reducer::{
@@ -54,7 +54,7 @@ use kuaiyi_ng::ui::{
     compute_def_win_size, orig_to_win, set_auto_start_reg, AppSettings, APP_TITLE, APP_VERSION,
     DEF_CAPTURE, DEF_COPY, DEF_HIST_DOWN, DEF_HIST_UP, DEF_PIN, DEF_SNIP, DEF_TOGGLE, HK_CAPTURE,
     HK_COPY, HK_HIST_DOWN, HK_HIST_UP, HK_PIN, HK_SNIP, HK_TOGGLE, KIND_NAMES, STYLE_CODES,
-    STYLE_NAMES, WM_APP_COPY_NAMING, WM_APP_DOWNLOAD, WM_APP_FLASH_HINT, WM_APP_HIDE_MAIN,
+    style_index, STYLE_NAMES, WORD_FMT_DAILY, WM_APP_COPY_NAMING, WM_APP_DOWNLOAD, WM_APP_FLASH_HINT, WM_APP_HIDE_MAIN,
     WM_APP_OPEN_SETTINGS, WM_APP_PIN_DONE, WM_APP_PIN_LINES, WM_APP_POPUP_SELECT, WM_APP_SEL_TRANS,
     WM_APP_SHOW_MAIN, WM_APP_SNIP_DONE, WM_APP_TRANSLATED, WM_APP_TRAY, WM_APP_UPDATE,
 };
@@ -90,6 +90,7 @@ struct AppRuntime {
     translation: TranslationState,
     last_to_en: bool,
     result_valid: bool,
+    plain_translation: Option<(String, String)>,
     exiting: bool,
 
     test_translate: bool,
@@ -164,9 +165,10 @@ fn show_main_window(by_hotkey: bool) {
         if by_hotkey && rt.set.summon_clear {
             rt.hist_idx = -1;
             rt.result_valid = false;
+            rt.plain_translation = None;
         }
         if by_hotkey {
-            h_txt = hotkey_hint_str(rt.set.hk_copy.0, rt.set.hk_copy.1);
+            h_txt = hotkey_hint_str(rt.set.hk_copy.0, rt.set.hk_copy.1, rt.set.word_fmt == WORD_FMT_DAILY);
         }
         (
             rt.hwnd_main,
@@ -397,7 +399,10 @@ fn do_translate(mode: i32) {
     }
 
     let Some((hwnd_main, seq, set)) =
-        with_rt(|rt| (rt.hwnd_main, rt.translation.start(), rt.set.clone()))
+        with_rt(|rt| {
+            rt.plain_translation = None;
+            (rt.hwnd_main, rt.translation.start(), rt.set.clone())
+        })
     else {
         return;
     };
@@ -447,9 +452,41 @@ fn flash_main_hint(hwnd_main: HWND, msg: &str) {
     }
 }
 
-/// 根据当前命名风格和命名对象缩减短语并写入剪贴板
-fn perform_naming_copy(from_result: bool) {
+/// 日常翻译保留原始译文；命名模式继续按原规则缩减。
+fn perform_copy_action(trigger: CopyTrigger) {
     let in_txt = get_input_text();
+    if let Some((hwnd, previous, auto_save, cache_dir)) = with_rt(|rt| {
+        (rt.set.word_fmt == WORD_FMT_DAILY).then(|| {
+            (
+                rt.hwnd_main,
+                rt.plain_translation.clone(),
+                rt.set.text_copy_auto_save,
+                rt.set.cache_dir.clone(),
+            )
+        })
+    })
+    .flatten()
+    {
+        let previous = previous.as_ref().map(|(src, txt)| (src.as_str(), txt.as_str()));
+        match daily_action(trigger, &in_txt, previous) {
+            DailyAction::Translate => do_translate(FY_AUTO),
+            DailyAction::Copy(text) => {
+                set_clipboard_text(text);
+                let mut hint = String::from("已复制完整译文");
+                if auto_save {
+                    if kuaiyi_ng::core::copylog::append_copied_text(&cache_dir, text) {
+                        hint.push_str("（已自动保存）");
+                    } else {
+                        hint.push_str("（自动保存失败）");
+                    }
+                }
+                flash_main_hint(hwnd, &hint);
+            }
+            DailyAction::None => {}
+        }
+        return;
+    }
+    let from_result = trigger == CopyTrigger::ResultDoubleClick;
     let res_txt = get_result_text();
 
     let Some((
@@ -519,6 +556,7 @@ fn perform_naming_copy(from_result: bool) {
     if r.ok {
         set_clipboard_text(&r.name);
         set_result_text(&r.name);
+        with_rt(|rt| rt.plain_translation = None);
         let mut hint = format!("已复制命名：{}", r.name);
         // 复制文本自动保存：追加到 缓存目录\copied.txt，失败不影响复制本身
         if text_auto_save {
@@ -751,7 +789,7 @@ fn apply_general_and_trans_settings() {
 
     set_main_topmost(cfg_copy.topmost);
     set_main_input_dbl_clear(cfg_copy.input_dbl_clear);
-    let hk_hint = hotkey_hint_str(cfg_copy.hk_copy.0, cfg_copy.hk_copy.1);
+    let hk_hint = hotkey_hint_str(cfg_copy.hk_copy.0, cfg_copy.hk_copy.1, cfg_copy.word_fmt == WORD_FMT_DAILY);
     set_main_title_and_hint(None, Some(&hk_hint));
 
     let saved = with_rt(|rt| {
@@ -837,24 +875,20 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                     idx,
                     with_rt(|rt| rt.set.name_kind as usize).unwrap_or(0),
                 );
+                if let Some(hint) = with_rt(|rt| hotkey_hint_str(rt.set.hk_copy.0, rt.set.hk_copy.1, code == WORD_FMT_DAILY)) {
+                    set_main_title_and_hint(None, Some(&hint));
+                }
             }
             0
         }
         WM_MAIN_CMD_KIND_CHANGED => {
             let idx = wp;
-            if idx < KIND_NAMES.len() {
+            if idx < KIND_NAMES.len() && with_rt(|rt| rt.set.word_fmt != WORD_FMT_DAILY).unwrap_or(false) {
                 with_rt(|rt| {
                     rt.set.name_kind = idx as i32;
                     rt.persist_settings();
                 });
-                let sidx = with_rt(|rt| {
-                    if rt.set.word_fmt == FY_FMT_SNAKE {
-                        0
-                    } else {
-                        1
-                    }
-                })
-                .unwrap_or(1);
+                let sidx = with_rt(|rt| style_index(rt.set.word_fmt)).unwrap_or(1);
                 set_main_naming_selection(sidx, idx);
             }
             0
@@ -870,7 +904,11 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             0
         }
         WM_APP_COPY_NAMING => {
-            perform_naming_copy(wp != 0);
+            perform_copy_action(if wp != 0 {
+                CopyTrigger::ResultDoubleClick
+            } else {
+                CopyTrigger::InputDoubleClick
+            });
             0
         }
         WM_APP_OPEN_SETTINGS => {
@@ -895,11 +933,17 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                     set_main_translating(false);
                     match res.result {
                         Ok(translation) => {
-                            let out = translation.display_text();
+                            let daily = with_rt(|rt| rt.set.word_fmt == WORD_FMT_DAILY).unwrap_or(false);
+                            let out = if daily {
+                                translation.text.clone()
+                            } else {
+                                translation.display_text()
+                            };
                             set_result_text(&out);
                             let test_mode = with_rt(|rt| {
                                 rt.last_to_en = res.to_en;
                                 rt.result_valid = true;
+                                rt.plain_translation = Some((res.input_trimmed.clone(), translation.text.clone()));
                                 if let Some(h) = rt.hist.as_mut() {
                                     h.push(&res.input_trimmed);
                                     rt.hist_idx = -1;
@@ -1052,7 +1096,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                 HK_TOGGLE => toggle_main_window(),
                 HK_HIST_UP => browse_history(-1),
                 HK_HIST_DOWN => browse_history(1),
-                HK_COPY => perform_naming_copy(false),
+                HK_COPY => perform_copy_action(CopyTrigger::Shortcut),
                 HK_SNIP => start_snip_translate(),
                 HK_CAPTURE => start_snip_capture(),
                 HK_PIN => create_pin_from_clipboard(),
@@ -1166,7 +1210,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             });
             if let Some(s) = with_rt(|rt| rt.set.clone()) {
                 load_settings_into_ui(&s);
-                let hk_hint = hotkey_hint_str(s.hk_copy.0, s.hk_copy.1);
+                let hk_hint = hotkey_hint_str(s.hk_copy.0, s.hk_copy.1, s.word_fmt == WORD_FMT_DAILY);
                 set_main_title_and_hint(None, Some(&hk_hint));
             }
             register_all_hotkeys();
@@ -1235,7 +1279,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                 TIMER_HINT_RESET => {
                     KillTimer(hwnd, TIMER_HINT_RESET);
                     if let Some(h) =
-                        with_rt(|rt| hotkey_hint_str(rt.set.hk_copy.0, rt.set.hk_copy.1))
+                        with_rt(|rt| hotkey_hint_str(rt.set.hk_copy.0, rt.set.hk_copy.1, rt.set.word_fmt == WORD_FMT_DAILY))
                     {
                         set_main_title_and_hint(None, Some(&h));
                     }
@@ -1354,10 +1398,10 @@ fn main() {
     }
     log_write("启动", "主窗口创建完成");
 
-    let style_idx = if set.word_fmt == FY_FMT_SNAKE { 0 } else { 1 };
+    let style_idx = style_index(set.word_fmt);
     set_main_naming_selection(style_idx, set.name_kind as usize);
     set_main_input_dbl_clear(set.input_dbl_clear);
-    let hk_hint = hotkey_hint_str(set.hk_copy.0, set.hk_copy.1);
+    let hk_hint = hotkey_hint_str(set.hk_copy.0, set.hk_copy.1, set.word_fmt == WORD_FMT_DAILY);
     set_main_title_and_hint(Some(APP_TITLE), Some(&hk_hint));
 
     APP_RT.with(|cell| {
@@ -1378,6 +1422,7 @@ fn main() {
             translation: TranslationState::default(),
             last_to_en: false,
             result_valid: false,
+            plain_translation: None,
             exiting: false,
             test_translate: test_trans,
             test_tab,

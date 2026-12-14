@@ -60,8 +60,14 @@ pub const DEF_SNIP: (i32, i32) = (5, 68); // Ctrl+Alt+D
 pub const DEF_CAPTURE: (i32, i32) = (0, 0x70); // F1
 pub const DEF_PIN: (i32, i32) = (0, 0x72); // F3
 
-pub const STYLE_NAMES: [&str; 2] = ["snake_case", "驼峰法"];
-pub const STYLE_CODES: [i32; 2] = [FY_FMT_SNAKE, FY_FMT_CAMEL];
+// 命名格式旧值（包括历史 RAW）保持原行为，给日常翻译使用独立值。
+pub const WORD_FMT_DAILY: i32 = 6;
+pub const STYLE_NAMES: [&str; 3] = ["snake_case", "驼峰法", "日常翻译"];
+pub const STYLE_CODES: [i32; 3] = [FY_FMT_SNAKE, FY_FMT_CAMEL, WORD_FMT_DAILY];
+
+pub fn style_index(code: i32) -> usize {
+    STYLE_CODES.iter().position(|&v| v == code).unwrap_or(1)
+}
 pub const KIND_NAMES: [&str; 7] = [
     "局部变量",
     "全局变量",
@@ -274,7 +280,7 @@ impl AppSettings {
         s.text_copy_auto_save = cfg_bool("通用设置", "复制文本自动保存", false);
 
         let wf = cfg_int("通用设置", "命名格式", FY_FMT_CAMEL);
-        s.word_fmt = if wf == FY_FMT_SNAKE || wf == FY_FMT_CAMEL {
+        s.word_fmt = if STYLE_CODES.contains(&wf) {
             wf
         } else {
             FY_FMT_CAMEL
@@ -746,12 +752,16 @@ mod tests {
 
         s.word_order = 2;
         s.verb_form = 2;
+        s.word_fmt = WORD_FMT_DAILY;
         {
             let mut cfg = Config::open(&cfg_path);
             s.save_to_cfg(&mut cfg).expect("save cfg 2");
         }
         let cfg3 = Config::open(&cfg_path);
         let loaded3 = AppSettings::load_from_cfg(&cfg3, &dir);
+        assert_eq!(loaded3.word_fmt, WORD_FMT_DAILY);
+        assert_eq!(STYLE_NAMES[style_index(loaded3.word_fmt)], "日常翻译");
+        assert_eq!(style_index(crate::core::FY_FMT_RAW), 1);
         assert_eq!(loaded3.word_order, 2);
         assert_eq!(loaded3.verb_form, 2);
 

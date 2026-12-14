@@ -27,6 +27,39 @@ impl TranslationState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CopyTrigger {
+    InputDoubleClick,
+    ResultDoubleClick,
+    Shortcut,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DailyAction<'a> {
+    Translate,
+    Copy(&'a str),
+    None,
+}
+
+pub(super) fn daily_action<'a>(
+    trigger: CopyTrigger,
+    input: &str,
+    last: Option<(&str, &'a str)>,
+) -> DailyAction<'a> {
+    let input = input.trim();
+    match trigger {
+        CopyTrigger::ResultDoubleClick => last
+            .map(|(_, text)| DailyAction::Copy(text))
+            .unwrap_or(DailyAction::None),
+        CopyTrigger::Shortcut if last.is_some_and(|(source, _)| source == input || input.is_empty()) =>
+        {
+            DailyAction::Copy(last.expect("matched previous translation").1)
+        }
+        _ if !input.is_empty() => DailyAction::Translate,
+        _ => DailyAction::None,
+    }
+}
+
 pub(super) struct TransJobResult {
     pub seq: usize,
     pub result: Result<Translation, String>,
@@ -37,6 +70,19 @@ pub(super) struct TransJobResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn daily_translation_keeps_full_text_and_checks_source_for_shortcut() {
+        let input = "你好。再见！";
+        let text = "Hello, everyone.\nGoodbye!";
+        let last = Some((input, text));
+        assert_eq!(daily_action(CopyTrigger::InputDoubleClick, input, last), DailyAction::Translate);
+        assert_eq!(daily_action(CopyTrigger::Shortcut, input, last), DailyAction::Copy(text));
+        assert_eq!(daily_action(CopyTrigger::Shortcut, "另一句话", last), DailyAction::Translate);
+        assert_eq!(daily_action(CopyTrigger::ResultDoubleClick, "另一句话", last), DailyAction::Copy(text));
+        assert_eq!(daily_action(CopyTrigger::ResultDoubleClick, input, None), DailyAction::None);
+        assert_eq!(daily_action(CopyTrigger::Shortcut, " ", None), DailyAction::None);
+    }
+
     #[test]
     fn only_active_request_can_finish_once() {
         let mut state = TranslationState::default();

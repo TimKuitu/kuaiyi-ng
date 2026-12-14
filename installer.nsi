@@ -6,7 +6,7 @@ Unicode true
 ManifestDPIAware true
 
 !define APPNAME "快译NG"
-!define VERSION "3.4.0"
+!define VERSION "3.5.0"
 !define PUBLISHER "快译NG"
 
 Name "${APPNAME} ${VERSION}"

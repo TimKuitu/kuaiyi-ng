@@ -1707,33 +1707,31 @@ pub unsafe fn apply_page_scroll(page_idx: usize, new_scroll: i32) {
     }
 
     let scroll_y = SET_UI.with(|st| st.borrow().page_scroll_y[page_idx]);
-    for (hwnd, (lx, ly, lw, lh)) in ctrls_to_move {
+    // 滚动时各控件的新旧位置会交叠。先只移动窗口，避免复制旧位置的像素，
+    // 再统一刷新页面背景、控件及其边框。
+    use crate::ui::win32_ui::{
+        RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SWP_NOCOPYBITS,
+        SWP_NOREDRAW, SWP_NOSIZE,
+    };
+    for (hwnd, (lx, ly, lw, _)) in ctrls_to_move.into_iter().chain(combos_to_move) {
         if !hwnd.is_null() && lw > 0 {
             SetWindowPos(
                 hwnd,
                 null_mut(),
                 spx(lx, sc),
                 spx(ly - scroll_y, sc),
-                spx(lw, sc),
-                spx(lh, sc),
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                0,
+                0,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOREDRAW | SWP_NOCOPYBITS,
             );
         }
     }
-    for (hwnd, (lx, ly, lw, lh)) in combos_to_move {
-        if !hwnd.is_null() && lw > 0 {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                spx(lx, sc),
-                spx(ly - scroll_y, sc),
-                spx(lw, sc),
-                spx(lh, sc),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-    }
-    InvalidateRect(page_hwnd, null(), 0);
+    RedrawWindow(
+        page_hwnd,
+        null(),
+        null_mut(),
+        RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
+    );
 }
 
 /// 切换设置窗口显示页（支持直接带动画跳转）

@@ -29,7 +29,7 @@ use crate::ui::win32_ui::{
     WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
 };
 use crate::ui::{
-    format_hotkey_text, KIND_NAMES, ROW_HEIGHT_LOGICAL, STYLE_NAMES, WM_APP_COPY_NAMING,
+    format_hotkey_text, style_index, KIND_NAMES, ROW_HEIGHT_LOGICAL, STYLE_NAMES, WORD_FMT_DAILY, WM_APP_COPY_NAMING,
     WM_APP_OPEN_SETTINGS, WM_APP_POPUP_SELECT,
 };
 use std::cell::RefCell;
@@ -495,9 +495,15 @@ pub fn focus_and_select_input() {
 }
 
 /// 生成主窗口快捷键显示提示文案
-pub fn hotkey_hint_str(mod_copy: i32, vk_copy: i32) -> String {
+pub fn hotkey_hint_str(mod_copy: i32, vk_copy: i32, daily: bool) -> String {
     let label = format_hotkey_text(mod_copy, vk_copy);
-    if label == "无" {
+    if daily {
+        if label == "无" {
+            "双击结果复制译文".to_string()
+        } else {
+            format!("翻译／复制 {label}")
+        }
+    } else if label == "无" {
         "双击输入/结果区复制命名".to_string()
     } else {
         format!("命名复制 {label}")
@@ -1207,7 +1213,8 @@ unsafe fn paint_main_window(hwnd: HWND) {
         for b in &layout.btns[3..9] {
             let hov = hover_id == b.id;
             let dwn = down_id == b.id;
-            let disabled = translating && (b.id == ID_ZH2EN || b.id == ID_EN2ZH);
+            let disabled = (translating && (b.id == ID_ZH2EN || b.id == ID_EN2ZH))
+            || (b.id == ID_KIND && style_idx == style_index(WORD_FMT_DAILY));
             let mut fill_col = if is_dark {
                 argb(54, 60, 72, 255)
             } else {
@@ -1423,12 +1430,17 @@ unsafe fn paint_main_window(hwnd: HWND) {
                 .copied()
                 .unwrap_or(STYLE_NAMES[0])
         } else if b.id == ID_KIND {
-            KIND_NAMES.get(kind_idx).copied().unwrap_or(KIND_NAMES[0])
+            if style_idx == style_index(WORD_FMT_DAILY) {
+                "不缩写"
+            } else {
+                KIND_NAMES.get(kind_idx).copied().unwrap_or(KIND_NAMES[0])
+            }
         } else {
             b.label
         };
 
-        let disabled = translating && (b.id == ID_ZH2EN || b.id == ID_EN2ZH);
+        let disabled = (translating && (b.id == ID_ZH2EN || b.id == ID_EN2ZH))
+            || (b.id == ID_KIND && style_idx == style_index(WORD_FMT_DAILY));
         let fg: COLORREF = if disabled {
             if is_dark {
                 rgb(120, 128, 142)
@@ -1593,6 +1605,9 @@ unsafe fn handle_btn_click(hwnd: HWND, id: i32) {
             PostMessageW(hwnd, WM_APP_OPEN_SETTINGS, 0, 0);
         }
         ID_STYLE | ID_KIND => {
+            if id == ID_KIND && MAIN_UI.with(|st| st.borrow().style_idx == style_index(WORD_FMT_DAILY)) {
+                return;
+            }
             let btn_rc = MAIN_UI.with(|st| {
                 let s = st.borrow();
                 s.layout
@@ -1618,6 +1633,9 @@ unsafe fn handle_wheel_on_dropdown(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> bool {
     let hit = hit_test_btn(&layout, pt_x, pt_y);
     if hit != ID_STYLE && hit != ID_KIND {
         return false;
+    }
+    if hit == ID_KIND && MAIN_UI.with(|st| st.borrow().style_idx == style_index(WORD_FMT_DAILY)) {
+        return true;
     }
     let delta = wheel_delta(wp);
     if delta == 0 {
