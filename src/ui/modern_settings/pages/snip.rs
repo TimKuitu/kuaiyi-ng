@@ -10,16 +10,24 @@ pub(super) unsafe fn build(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark:
         ID_CHK_CAPTURE_ENABLED,
         cx,
         22,
-        195,
+        126,
         Some("控制区域截屏和直接截图翻译，剪贴板贴图仍可用"),
     );
     let pause = p8.chk(
         "全屏时暂停截屏",
         ID_CHK_PAUSE_FULLSCREEN,
-        cx + 210,
+        cx + 132,
         22,
-        INNER_W - 210,
+        182,
         Some("前台应用全屏时释放截屏快捷键，退出全屏后自动恢复"),
+    );
+    let pause_pin = p8.chk(
+        "全屏时暂停贴图",
+        ID_CHK_PAUSE_PIN,
+        cx + 320,
+        22,
+        INNER_W - 320,
+        Some("全屏时释放贴图快捷键（默认 F3），退出全屏后自动恢复，已有贴图不受影响"),
     );
     let snip_specs = [
         ("区域截屏（含工具栏）", 50, ID_HK_SNIP_CAPTURE, 5usize),
@@ -164,6 +172,7 @@ pub(super) unsafe fn build(pages: &[HWND; 12], hwnd_tip: HWND, sc: f64, is_dark:
         let mut s = st.borrow_mut();
         s.chk_capture_enabled = enabled;
         s.chk_pause_fullscreen = pause;
+        s.chk_pause_pin = pause_pin;
         s.chk_snip_sub_win = chk_snip_sub_win;
         s.chk_snip_copy_save = chk_snip_copy_save;
         s.edt_snip_dir = edt_snip_dir;

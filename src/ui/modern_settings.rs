@@ -109,6 +109,7 @@ const ID_CMB_WORD_ORDER: i32 = 1042;
 const ID_CMB_VERB_FORM: i32 = 1043;
 const ID_CHK_SNIP_SUB_WIN: i32 = 1045;
 const ID_CHK_CAPTURE_ENABLED: i32 = 1047;
+const ID_CHK_PAUSE_PIN: i32 = 1049;
 const ID_CHK_PAUSE_FULLSCREEN: i32 = 1048;
 const ID_CHK_SNIP_COPY_SAVE: i32 = 1046;
 
@@ -406,6 +407,7 @@ struct SettingsUiState {
 
     chk_capture_enabled: HWND,
     chk_pause_fullscreen: HWND,
+    chk_pause_pin: HWND,
     chk_snip_sub_win: HWND,
     chk_snip_copy_save: HWND,
     edt_snip_dir: HWND,
@@ -1290,7 +1292,9 @@ pub fn update_hotkey_status_ui(ok_flags: &[bool; 7], capture_active: bool) {
 
     if let Some(cfg) = cur_set {
         let status = |i: usize| {
-            if matches!(i, 4 | 5) && !capture_active {
+            if i == 6 && !cfg.capture.pin_allowed() {
+                "全屏暂停"
+            } else if matches!(i, 4 | 5) && !capture_active {
                 if cfg.capture.enabled {
                     "全屏暂停"
                 } else {
@@ -1427,6 +1431,7 @@ pub fn load_settings_into_ui(cfg: &AppSettings) {
             (s.chk_ai, cfg.ai_enabled),
             (s.chk_baidu, cfg.baidu_enabled),
             (s.chk_capture_enabled, cfg.capture.enabled),
+            (s.chk_pause_pin, cfg.capture.pause_pin_fullscreen),
             (s.chk_pause_fullscreen, cfg.capture.pause_fullscreen),
             (s.chk_snip_sub_win, cfg.snip_sub_window),
             (s.chk_snip_copy_save, cfg.snip_copy_auto_save),
@@ -1585,6 +1590,7 @@ pub fn collect_settings_from_ui(base: &mut AppSettings) {
             is_chk(s.chk_snip_copy_save),
             is_chk(s.chk_capture_enabled),
             is_chk(s.chk_pause_fullscreen),
+            is_chk(s.chk_pause_pin),
         )
     });
 
@@ -1628,6 +1634,7 @@ pub fn collect_settings_from_ui(base: &mut AppSettings) {
     base.snip_copy_auto_save = snap.29;
     base.capture.enabled = snap.30;
     base.capture.pause_fullscreen = snap.31;
+    base.capture.pause_pin_fullscreen = snap.32;
     let cache_dir = get_window_text(snap.19).trim().to_string();
     if !cache_dir.is_empty() {
         base.cache_dir = cache_dir;
@@ -2757,7 +2764,7 @@ unsafe fn handle_page_command(_page_hwnd: HWND, wp: WPARAM, _lp: LPARAM) {
     }
 
     match id {
-        ID_CHK_CAPTURE_ENABLED | ID_CHK_PAUSE_FULLSCREEN => {
+        ID_CHK_CAPTURE_ENABLED | ID_CHK_PAUSE_FULLSCREEN | ID_CHK_PAUSE_PIN => {
             if !hwnd_main.is_null() {
                 PostMessageW(hwnd_main, WM_SET_APPLY_SETTINGS, 0, 0);
             }

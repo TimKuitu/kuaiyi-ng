@@ -274,6 +274,7 @@ impl AppSettings {
             s.snip_save_dir = snip_dir;
         }
         s.capture.enabled = cfg_bool("通用设置", "启用截屏", true);
+        s.capture.pause_pin_fullscreen = cfg_bool("通用设置", "全屏时暂停贴图", true);
         s.capture.pause_fullscreen = cfg_bool("通用设置", "全屏时暂停截屏", false);
         s.snip_sub_window = cfg_int("通用设置", "截屏识别子分区", 1) != 0;
         s.snip_copy_auto_save = cfg_bool("通用设置", "复制图片自动保存", false);
@@ -352,6 +353,7 @@ impl AppSettings {
         cfg.set("通用设置", "双击清空输入", b(self.input_dbl_clear));
         cfg.set("通用设置", "缓存目录", &self.cache_dir);
         cfg.set("通用设置", "截图保存目录", &self.snip_save_dir);
+        cfg.set("通用设置", "全屏时暂停贴图", b(self.capture.pause_pin_fullscreen));
         cfg.set("通用设置", "启用截屏", b(self.capture.enabled));
         cfg.set(
             "通用设置",
@@ -713,6 +715,8 @@ mod tests {
         s.theme_mode = 2;
         s.anim_enabled = false;
         assert!(s.capture.enabled && !s.capture.pause_fullscreen);
+        assert!(s.capture.pause_pin_fullscreen);
+        s.capture.pause_pin_fullscreen = false;
         s.capture.enabled = false;
         s.capture.pause_fullscreen = true;
         s.snip_sub_window = false;

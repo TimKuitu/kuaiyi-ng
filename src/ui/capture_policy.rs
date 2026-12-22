@@ -1,4 +1,4 @@
-//! 只控制快译发起的新截屏，现有贴图、剪贴板和文本翻译保持可用。
+//! 控制截屏与全局贴图快捷键，保留已有贴图。
 use super::win32_ui::{
     ClientToScreen, GetClassNameW, GetClientRect, GetCurrentProcessId, GetForegroundWindow,
     GetMonitorInfoW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MonitorFromWindow,
@@ -9,6 +9,7 @@ use super::win32_ui::{
 pub struct CapturePolicy {
     pub enabled: bool,
     pub pause_fullscreen: bool,
+    pub pause_pin_fullscreen: bool,
 }
 
 impl Default for CapturePolicy {
@@ -16,13 +17,23 @@ impl Default for CapturePolicy {
         Self {
             enabled: true,
             pause_fullscreen: false,
+            pause_pin_fullscreen: true,
         }
     }
 }
 
 impl CapturePolicy {
     pub fn watching(self) -> bool {
-        self.enabled && self.pause_fullscreen
+        self.pause_pin_fullscreen || (self.enabled && self.pause_fullscreen)
+    }
+    pub fn hotkeys(self) -> (bool, bool) {
+        self.states(self.watching() && foreground_fullscreen())
+    }
+    fn states(self, fullscreen: bool) -> (bool, bool) {
+        (self.allows(|| fullscreen), !self.pause_pin_fullscreen || !fullscreen)
+    }
+    pub fn pin_allowed(self) -> bool {
+        !self.pause_pin_fullscreen || !foreground_fullscreen()
     }
     pub fn allowed(self) -> bool {
         self.allows(foreground_fullscreen)
@@ -93,8 +104,23 @@ fn foreground_fullscreen() -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn pin_pause_is_independent() {
+        let mut policy = CapturePolicy::default();
+        assert_eq!(policy.states(true), (true, false));
+        assert_eq!(policy.states(false), (true, true));
+        policy.enabled = false;
+        assert!(policy.watching());
+        assert_eq!(policy.states(true), (false, false));
+        assert_eq!(policy.states(false), (false, true));
+        policy.enabled = true;
+        policy.pause_fullscreen = true;
+        policy.pause_pin_fullscreen = false;
+        assert_eq!(policy.states(true), (false, true));
+    }
+    #[test]
     fn only_query_foreground_when_needed() {
         let mut policy = CapturePolicy::default();
+        policy.pause_pin_fullscreen = false;
         assert!(policy.allows(|| panic!()));
         policy.pause_fullscreen = true;
         assert!(policy.watching());

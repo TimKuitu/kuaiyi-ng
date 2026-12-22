@@ -82,7 +82,7 @@ struct AppRuntime {
     hwnd_set: HWND,
     creating_settings: bool,
     hotkey_ok: [bool; 7],
-    capture_active: bool,
+    hotkey_activity: (bool, bool),
     tray_added: bool,
     single_mutex: HANDLE,
 
@@ -275,7 +275,7 @@ fn refresh_hotkeys(all: bool) {
     if hwnd.is_null() {
         return;
     }
-    let active = set.capture.allowed();
+    let active = set.capture.hotkeys();
     unsafe {
         if set.capture.watching() {
             SetTimer(hwnd, TIMER_CAPTURE_POLICY, 250, null());
@@ -294,11 +294,11 @@ fn refresh_hotkeys(all: bool) {
     ];
     for (i, &id) in ids.iter().enumerate() {
         let capture = matches!(id, HK_CAPTURE | HK_SNIP);
-        if !all && !capture {
+        if !all && !capture && id != HK_PIN {
             continue;
         }
         unsafe { UnregisterHotKey(hwnd, id) };
-        if capture && !active {
+        if (capture && !active.0) || (id == HK_PIN && !active.1) {
             ok[i] = true;
             continue;
         }
@@ -313,12 +313,12 @@ fn refresh_hotkeys(all: bool) {
     }
     if with_rt(|rt| {
         rt.hotkey_ok = ok;
-        rt.capture_active = active;
+        rt.hotkey_activity = active;
         !rt.hwnd_set.is_null()
     })
     .unwrap_or(false)
     {
-        update_hotkey_status_ui(&ok, active);
+        update_hotkey_status_ui(&ok, active.0);
     }
 }
 
@@ -1099,7 +1099,9 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                 HK_COPY => perform_copy_action(CopyTrigger::Shortcut),
                 HK_SNIP => start_snip_translate(),
                 HK_CAPTURE => start_snip_capture(),
-                HK_PIN => create_pin_from_clipboard(),
+                HK_PIN if with_rt(|rt| rt.set.capture).is_some_and(|p| p.pin_allowed()) => {
+                    create_pin_from_clipboard()
+                }
                 _ => {}
             }
             0
@@ -1270,8 +1272,8 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                     show_settings(if tab >= 0 { Some(tab as usize) } else { None });
                 }
                 TIMER_CAPTURE_POLICY => {
-                    if with_rt(|rt| (rt.set.capture, rt.capture_active)).is_some_and(
-                        |(policy, active)| policy.watching() && policy.allowed() != active,
+                    if with_rt(|rt| (rt.set.capture, rt.hotkey_activity)).is_some_and(
+                        |(policy, active)| policy.watching() && policy.hotkeys() != active,
                     ) {
                         refresh_hotkeys(false);
                     }
@@ -1415,7 +1417,7 @@ fn main() {
             hwnd_set: null_mut(),
             creating_settings: false,
             hotkey_ok: [true; 7],
-            capture_active: false,
+            hotkey_activity: (false, false),
             tray_added: false,
             single_mutex,
             hist_idx: -1,
