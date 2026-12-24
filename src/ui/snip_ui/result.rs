@@ -361,24 +361,24 @@ fn result_f2(hwnd: HWND) {
 /// Enter / Ctrl+C：有译文给译文，否则复制图片
 fn result_copy(hwnd: HWND) {
     let (has_zh, show_orig, zh, w, h, bgra) = SNIP_MGR.with(|m| {
-        let r = m.borrow().result.clone();
+        let r = &m.borrow().result;
         (
-            r.bgra_zh.is_empty(),
+            !r.bgra_zh.is_empty(),
             r.show_orig,
             r.zh_text.clone(),
             r.img_w,
             r.img_h,
-            result_active_bgra(&r),
+            result_active_bgra(r),
         )
     });
-    if !has_zh && !show_orig && !zh.is_empty() {
-        set_clipboard_text(&zh);
-        let suffix = auto_save_copied_text(&zh);
+    if has_zh && !show_orig && !zh.is_empty() {
+        let Some(suffix) = copy_snip_text(hwnd, &zh) else {
+            return;
+        };
         show_toast(hwnd, &format!("已复制译文{suffix}"), Tone::Info);
         return;
     }
-    if set_clipboard_bgra(&bgra, w, h) {
-        let suffix = auto_save_copied_image(&bgra, w, h);
+    if let Some(suffix) = copy_snip_image(hwnd, &bgra, w, h) {
         let tag = if show_orig {
             "已复制原图"
         } else {
@@ -555,17 +555,13 @@ pub(super) unsafe extern "system" fn result_wnd_proc(
                     }
                     1 => {
                         let t = SNIP_MGR.with(|m| m.borrow().result.zh_text.clone());
-                        set_clipboard_text(&t);
-                        if !t.is_empty() {
-                            let suffix = auto_save_copied_text(&t);
+                        if let Some(suffix) = copy_snip_text(hwnd, &t) {
                             notify_mgr_hint(&format!("（已复制译文{suffix}）"));
                         }
                     }
                     2 => {
                         let t = SNIP_MGR.with(|m| m.borrow().result.en_text.clone());
-                        set_clipboard_text(&t);
-                        if !t.is_empty() {
-                            let suffix = auto_save_copied_text(&t);
+                        if let Some(suffix) = copy_snip_text(hwnd, &t) {
                             notify_mgr_hint(&format!("（已复制原文{suffix}）"));
                         }
                     }
@@ -579,8 +575,7 @@ pub(super) unsafe extern "system" fn result_wnd_proc(
                             };
                             (r.img_w, r.img_h, b)
                         });
-                        if set_clipboard_bgra(&bg, w, h) {
-                            let suffix = auto_save_copied_image(&bg, w, h);
+                        if let Some(suffix) = copy_snip_image(hwnd, &bg, w, h) {
                             notify_mgr_hint(&format!("（已复制图片{suffix}）"));
                         }
                     }

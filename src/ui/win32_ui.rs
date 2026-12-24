@@ -1825,36 +1825,43 @@ pub fn enum_display_monitor_rects() -> Vec<RECT> {
         .collect()
 }
 
+// 先在剪贴板外准备数据。分配失败或剪贴板被占用时，保留用户原内容。
+// SAFETY: memory 必须为已解锁、尚未交给系统的 GMEM_MOVEABLE 句柄。
+unsafe fn publish_clipboard(format: UINT, memory: HANDLE) -> bool {
+    let owner = super::modern_main::get_main_hwnd();
+    if owner.is_null() || OpenClipboard(owner) == 0 {
+        GlobalFree(memory);
+        return false;
+    }
+    let ok = EmptyClipboard() != 0 && !SetClipboardData(format, memory).is_null();
+    CloseClipboard();
+    if !ok {
+        GlobalFree(memory);
+    }
+    ok
+}
+
 /// 写入 UTF-8 文本到系统剪贴板
 pub fn set_clipboard_text(text: &str) -> bool {
+    if text.is_empty() || text.contains('\0') {
+        return false;
+    }
     let w = utf8_to_wide(text);
     let byte_len = w.len() * 2;
-    // SAFETY: Win32 剪贴板标准协议，SetClipboardData 成功后所有权转交给系统
+    // SAFETY: 拷贝完整 UTF-16 和结尾 NUL，发布函数负责转移或释放内存。
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return false;
-        }
-        EmptyClipboard();
         let h_mem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
         if h_mem.is_null() {
-            CloseClipboard();
             return false;
         }
         let dst = GlobalLock(h_mem) as *mut u16;
         if dst.is_null() {
             GlobalFree(h_mem);
-            CloseClipboard();
             return false;
         }
         copy_nonoverlapping(w.as_ptr(), dst, w.len());
         GlobalUnlock(h_mem);
-        if SetClipboardData(CF_UNICODETEXT, h_mem).is_null() {
-            GlobalFree(h_mem);
-            CloseClipboard();
-            return false;
-        }
-        CloseClipboard();
-        true
+        publish_clipboard(CF_UNICODETEXT, h_mem)
     }
 }
 
@@ -1905,19 +1912,13 @@ pub fn set_clipboard_bgra(bgra: &[u8], w: i32, h: i32) -> bool {
     let total = hdr_sz + row_bytes * (h as usize);
     // SAFETY: 写入 bottom-up 32bpp BI_RGB DIB 以确保所有 Windows 应用兼容识别
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return false;
-        }
-        EmptyClipboard();
         let h_mem = GlobalAlloc(GMEM_MOVEABLE, total);
         if h_mem.is_null() {
-            CloseClipboard();
             return false;
         }
         let ptr = GlobalLock(h_mem) as *mut u8;
         if ptr.is_null() {
             GlobalFree(h_mem);
-            CloseClipboard();
             return false;
         }
         let hdr = BITMAPINFOHEADER {
@@ -1945,13 +1946,7 @@ pub fn set_clipboard_bgra(bgra: &[u8], w: i32, h: i32) -> bool {
             );
         }
         GlobalUnlock(h_mem);
-        if SetClipboardData(CF_DIB, h_mem).is_null() {
-            GlobalFree(h_mem);
-            CloseClipboard();
-            return false;
-        }
-        CloseClipboard();
-        true
+        publish_clipboard(CF_DIB, h_mem)
     }
 }
 
@@ -2294,6 +2289,14 @@ mod tests {
 
         assert_eq!(size_of::<PROCESSENTRY32W>(), 568);
         assert_eq!(offset_of!(PROCESSENTRY32W, szExeFile), 44);
+    }
+
+    #[test]
+    fn invalid_copy_payloads_leave_clipboard_untouched() {
+        assert!(!set_clipboard_text(""));
+        assert!(!set_clipboard_text("a\0b"));
+        assert!(!set_clipboard_bgra(&[0; 3], 1, 1));
+        assert!(!set_clipboard_bgra(&[], i32::MAX, i32::MAX));
     }
 
     #[test]

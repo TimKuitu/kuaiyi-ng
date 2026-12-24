@@ -471,7 +471,10 @@ fn perform_copy_action(trigger: CopyTrigger) {
         match daily_action(trigger, &in_txt, previous) {
             DailyAction::Translate => do_translate(FY_AUTO),
             DailyAction::Copy(text) => {
-                set_clipboard_text(text);
+                if !set_clipboard_text(text) {
+                    flash_main_hint(hwnd, "复制失败，请稍后重试");
+                    return;
+                }
                 let mut hint = String::from("已复制完整译文");
                 if auto_save {
                     if kuaiyi_ng::core::copylog::append_copied_text(&cache_dir, text) {
@@ -487,8 +490,6 @@ fn perform_copy_action(trigger: CopyTrigger) {
         return;
     }
     let from_result = trigger == CopyTrigger::ResultDoubleClick;
-    let res_txt = get_result_text();
-
     let Some((
         word_fmt,
         name_kind,
@@ -499,7 +500,6 @@ fn perform_copy_action(trigger: CopyTrigger) {
         last_to_en,
         res_ok,
         hwnd_main,
-        copy_hk,
         text_auto_save,
         cache_dir,
     )) = with_rt(|rt| {
@@ -513,7 +513,6 @@ fn perform_copy_action(trigger: CopyTrigger) {
             rt.last_to_en,
             rt.result_valid,
             rt.hwnd_main,
-            rt.set.hk_copy,
             rt.set.text_copy_auto_save,
             rt.set.cache_dir.clone(),
         )
@@ -526,9 +525,9 @@ fn perform_copy_action(trigger: CopyTrigger) {
     let mut source = if (from_result && res_ok)
         || (!from_result && res_ok && last_to_en && in_txt.trim().is_empty())
     {
-        res_txt.clone()
+        get_result_text()
     } else {
-        in_txt.clone()
+        in_txt
     };
     if source.starts_with('（') {
         if let Some(nl) = source.find('\n') {
@@ -554,7 +553,10 @@ fn perform_copy_action(trigger: CopyTrigger) {
     };
     let r = reduce_name_with_options(first_line, style, kind, max_w, max_c, opts);
     if r.ok {
-        set_clipboard_text(&r.name);
+        if !set_clipboard_text(&r.name) {
+            flash_main_hint(hwnd_main, "复制失败，请稍后重试");
+            return;
+        }
         set_result_text(&r.name);
         with_rt(|rt| rt.plain_translation = None);
         let mut hint = format!("已复制命名：{}", r.name);
@@ -576,7 +578,6 @@ fn perform_copy_action(trigger: CopyTrigger) {
         };
         flash_main_hint(hwnd_main, &hint);
     }
-    let _ = copy_hk;
 }
 
 fn browse_history(delta: isize) {

@@ -370,15 +370,16 @@ pub(super) fn result_finish_selection(hwnd: HWND) {
         )
     });
     if blank || text.is_empty() {
-        if set_clipboard_bgra(&bgra, w, h) {
-            let suffix = auto_save_copied_image(&bgra, w, h);
+        if let Some(suffix) = copy_snip_image(hwnd, &bgra, w, h) {
             show_toast(hwnd, &format!("已复制图片{suffix}"), Tone::Info);
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return;
     }
-    set_clipboard_text(&text);
-    let suffix = auto_save_copied_text(&text);
+    let Some(suffix) = copy_snip_text(hwnd, &text) else {
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    };
     let preview: String = text.chars().take(90).collect();
     let tag = if is_zh {
         "已复制译文"
@@ -567,16 +568,17 @@ pub(super) fn pin_finish_selection(hwnd: HWND) {
             })
         });
         if let Some(bgra) = img {
-            if set_clipboard_bgra(&bgra, img_w, img_h) {
-                let suffix = auto_save_copied_image(&bgra, img_w, img_h);
+            if let Some(suffix) = copy_snip_image(hwnd, &bgra, img_w, img_h) {
                 show_toast(hwnd, &format!("已复制图片{suffix}"), Tone::Info);
             }
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return;
     }
-    set_clipboard_text(&text);
-    let suffix = auto_save_copied_text(&text);
+    let Some(suffix) = copy_snip_text(hwnd, &text) else {
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    };
     let preview: String = text.chars().take(90).collect();
     let tag = if is_zh {
         "已复制译文"
@@ -640,7 +642,10 @@ pub fn handle_sel_trans_message(lp: LPARAM) {
     }
     let src: String = payload.src.chars().take(90).collect();
     let zh: String = payload.zh.chars().take(90).collect();
-    set_clipboard_text(&payload.zh);
+    if !set_clipboard_text(&payload.zh) {
+        show_bubble(scr, vec![src, zh, COPY_FAILED.into()], Tone::Warn);
+        return;
+    }
     let suffix = auto_save_copied_text(&payload.zh);
     show_bubble(
         scr,

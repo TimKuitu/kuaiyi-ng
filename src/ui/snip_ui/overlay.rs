@@ -1435,8 +1435,11 @@ pub(super) unsafe extern "system" fn overlay_wnd_proc(
                     None
                 });
                 if let Some(hex) = hex_opt {
-                    set_clipboard_text(&hex);
-                    notify_mgr_hint(&format!("（已复制颜色：{hex}）"));
+                    if set_clipboard_text(&hex) {
+                        notify_mgr_hint(&format!("（已复制颜色：{hex}）"));
+                    } else {
+                        notify_mgr_hint(COPY_FAILED);
+                    }
                 }
                 close_overlay();
                 return 0;

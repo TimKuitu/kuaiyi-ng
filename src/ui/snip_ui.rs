@@ -2586,6 +2586,29 @@ fn auto_save_copied_text(text: &str) -> String {
     }
 }
 
+const COPY_FAILED: &str = "复制失败，请稍后重试";
+
+fn copy_snip_text(hwnd: HWND, text: &str) -> Option<String> {
+    if !set_clipboard_text(text) {
+        let msg = if text.is_empty() {
+            "暂无可复制的文字"
+        } else {
+            COPY_FAILED
+        };
+        show_toast(hwnd, msg, Tone::Warn);
+        return None;
+    }
+    Some(auto_save_copied_text(text))
+}
+
+fn copy_snip_image(hwnd: HWND, bgra: &[u8], w: i32, h: i32) -> Option<String> {
+    if !set_clipboard_bgra(bgra, w, h) {
+        show_toast(hwnd, COPY_FAILED, Tone::Warn);
+        return None;
+    }
+    Some(auto_save_copied_image(bgra, w, h))
+}
+
 fn finish_selection_action(action: i32) {
     unsafe { take_and_commit_inline_text_edit() };
     let (cw, ch, sx, sy, flat_bgra, cfg) = SNIP_MGR.with(|m| {
@@ -2621,6 +2644,8 @@ fn finish_selection_action(action: i32) {
             if set_clipboard_bgra(&flat_bgra, cw, ch) {
                 let suffix = auto_save_copied_image(&flat_bgra, cw, ch);
                 notify_main_hint(cfg.hwnd_main, &format!("（已复制截图{suffix}）"));
+            } else {
+                notify_main_hint(cfg.hwnd_main, COPY_FAILED);
             }
         }
         BTN_SAVE => {

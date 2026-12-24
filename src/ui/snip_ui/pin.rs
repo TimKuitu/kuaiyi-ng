@@ -624,9 +624,7 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
                                 .map(|p| p.zh_text.clone())
                                 .unwrap_or_default()
                         });
-                        set_clipboard_text(&zh);
-                        if !zh.is_empty() {
-                            let suffix = auto_save_copied_text(&zh);
+                        if let Some(suffix) = copy_snip_text(hwnd, &zh) {
                             notify_mgr_hint(&format!("（已复制译文{suffix}）"));
                         }
                     }
@@ -642,8 +640,7 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
                             })
                         });
                         if let Some((w, h, b)) = data {
-                            if set_clipboard_bgra(&b, w, h) {
-                                let suffix = auto_save_copied_image(&b, w, h);
+                            if let Some(suffix) = copy_snip_image(hwnd, &b, w, h) {
                                 notify_mgr_hint(&format!("（已复制贴图{suffix}）"));
                             }
                         }
