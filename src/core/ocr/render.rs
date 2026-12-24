@@ -371,25 +371,9 @@ pub(super) fn compute_safe_vpad(
     (pt, pb)
 }
 
-pub(super) fn render_blocks(
-    bgra_in: &[u8],
-    bgra_out: &mut [u8],
-    w: i32,
-    h: i32,
-    blks: &[TextBlock],
-) {
-    let img_bytes = (w as usize) * (h as usize) * 4;
-    bgra_out[..img_bytes].copy_from_slice(&bgra_in[..img_bytes]);
-    if blks.is_empty() {
-        return;
-    }
-
-    let Some(mut surface) = dib::Surface::new(w, h) else {
-        return;
-    };
-    if surface.write(bgra_in).is_none() {
-        return;
-    }
+pub(super) fn render_blocks(bgra_in: &[u8], w: i32, h: i32, blks: &[TextBlock]) -> Option<Vec<u8>> {
+    let mut surface = dib::Surface::new(w, h)?;
+    surface.write(bgra_in)?;
     let hdc = surface.dc();
     // SAFETY: surface 在绘制完成前持有内存 DC 和位图。
     unsafe {
@@ -604,7 +588,5 @@ pub(super) fn render_blocks(
             let _ = DeleteObject(hf);
         }
     }
-    if surface.read(bgra_out).is_none() {
-        log_write("OCR", "GDI 读回失败，保留原图");
-    }
+    surface.read()
 }

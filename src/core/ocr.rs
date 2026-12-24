@@ -448,9 +448,7 @@ fn upscale_bgra_2x(src: &[u8], w: i32, h: i32) -> Option<(Vec<u8>, i32, i32)> {
             return None;
         }
     }
-    let mut out = vec![0; dest.len()];
-    dest.read(&mut out)?;
-    Some((out, nw, nh))
+    Some((dest.read()?, nw, nh))
 }
 
 // ---- 全局缓存的 WinRT OCR 上下文 ----
@@ -721,7 +719,11 @@ fn recognize_lines_with_engine(
     inv_scale: f32,
     p_buf: PfnWindowsGetStringRawBuffer,
     p_del: PfnWindowsDeleteString,
+    token: &Token,
 ) -> Result<Vec<OcrLineBox>, String> {
+    if token.cancelled() {
+        return Err("已取消识别".into());
+    }
     let mut async_op_raw: *mut c_void = null_mut();
     // SAFETY: engine 为有效 IOcrEngine，sb 为有效 SoftwareBitmap
     let hr_rec = unsafe {
@@ -747,7 +749,13 @@ fn recognize_lines_with_engine(
         // SAFETY: async_info 为有效 IAsyncInfo
         unsafe {
             let vtbl = *(async_info.as_ptr() as *const *const FyIAsyncInfoVtbl);
-            let _ = ((*vtbl).get_status)(async_info.as_ptr(), &mut status);
+            if token.cancelled() {
+                let _ = ((*vtbl).cancel)(async_info.as_ptr());
+                return Err("已取消识别".into());
+            }
+            if !succeeded(((*vtbl).get_status)(async_info.as_ptr(), &mut status)) {
+                return Err("OCR 状态查询失败".into());
+            }
         }
         if status != 0 {
             break;
@@ -961,7 +969,10 @@ fn box_overlaps_zh(a: &OcrLineBox, b: &OcrLineBox) -> bool {
     a.w > 0.0 && inter_w >= a.w * 0.35
 }
 
-fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32) -> Result<Vec<OcrLineBox>, String> {
+fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32, token: &Token) -> Result<Vec<OcrLineBox>, String> {
+    if token.cancelled() {
+        return Err("已取消识别".into());
+    }
     let (ocr_engine, zh_engine, buf_factory, sb_statics, p_ro_init, p_ro_uninit, p_buf, p_del) = {
         let mut ctx = OCR_CTX.lock().unwrap_or_else(|e| e.into_inner());
         init_ocr_ctx_locked(&mut ctx)?;
@@ -1023,7 +1034,7 @@ fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32) -> Result<Vec<OcrLineBox>, String>
         bgra
     };
 
-    let byte_sz = (ocr_w as UINT) * (ocr_h as UINT) * 4;
+    let byte_sz = UINT::try_from(ocr_src.len()).map_err(|_| "图像超出 OCR 缓冲上限")?;
     let mut buf_raw: *mut c_void = null_mut();
     // SAFETY: buf_factory 为有效 IBufferFactory
     let hr_buf = unsafe {
@@ -1037,7 +1048,9 @@ fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32) -> Result<Vec<OcrLineBox>, String>
     // SAFETY: buf 为有效 IBuffer，设置长度并查询 IBufferByteAccess 写入像素
     unsafe {
         let vtbl = *(buf.as_ptr() as *const *const FyIBufferVtbl);
-        let _ = ((*vtbl).put_length)(buf.as_ptr(), byte_sz);
+        if !succeeded(((*vtbl).put_length)(buf.as_ptr(), byte_sz)) {
+            return Err("设置 OCR 缓冲长度失败".into());
+        }
     }
 
     let mut byte_acc_raw: *mut c_void = null_mut();
@@ -1054,8 +1067,8 @@ fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32) -> Result<Vec<OcrLineBox>, String>
     // SAFETY: byte_acc 为有效 IBufferByteAccess，取得内部 byte_sz 字节可写缓冲后拷贝 BGRA 像素
     unsafe {
         let vtbl = *(byte_acc.as_ptr() as *const *const FyIBufferByteAccessVtbl);
-        let _ = ((*vtbl).buffer)(byte_acc.as_ptr(), &mut dst_ptr);
-        if dst_ptr.is_null() {
+        let hr = ((*vtbl).buffer)(byte_acc.as_ptr(), &mut dst_ptr);
+        if !succeeded(hr) || dst_ptr.is_null() {
             return Err("获取 OCR 缓冲指针失败".to_string());
         }
         std::ptr::copy_nonoverlapping(ocr_src.as_ptr(), dst_ptr, byte_sz as usize);
@@ -1078,28 +1091,26 @@ fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32) -> Result<Vec<OcrLineBox>, String>
         .filter(|_| succeeded(hr_sb))
         .ok_or_else(|| "构造 OCR 图像失败".to_string())?;
 
-    let mut lines = recognize_lines_with_engine(&ocr_engine, &sb, inv_scale, p_buf, p_del)?;
+    // CreateCopyFromBuffer 已独立持有图像，识别时不再保留中转缓冲。
+    drop(byte_acc);
+    drop(buf);
+    let mut lines = recognize_lines_with_engine(&ocr_engine, &sb, inv_scale, p_buf, p_del, token)?;
 
     if let Some(ref zh_eng) = zh_engine {
-        if let Ok(zh_lines) = recognize_lines_with_engine(zh_eng, &sb, inv_scale, p_buf, p_del) {
+        if let Ok(mut zh_lines) =
+            recognize_lines_with_engine(zh_eng, &sb, inv_scale, p_buf, p_del, token)
+        {
+            zh_lines.retain(|zh| !zh.need_trans && has_any_cjk(&zh.text));
             for ln in &mut lines {
-                if !ln.need_trans {
-                    continue;
-                }
-                for zh in &zh_lines {
-                    if !zh.need_trans && has_any_cjk(&zh.text) && box_overlaps_zh(ln, zh) {
-                        ln.need_trans = false;
-                        break;
-                    }
+                if ln.need_trans && zh_lines.iter().any(|zh| box_overlaps_zh(ln, zh)) {
+                    ln.need_trans = false;
                 }
             }
-            for mut zh in zh_lines {
-                if !zh.need_trans && has_any_cjk(&zh.text) {
-                    zh.need_trans = false;
-                    lines.push(zh);
-                }
-            }
+            lines.extend(zh_lines);
         }
+    }
+    if token.cancelled() {
+        return Err("已取消识别".into());
     }
 
     if lines.len() > 1 {
@@ -1143,14 +1154,31 @@ pub fn snip_translate(
         baidu_secret,
         baidu_url,
     };
-    translate_image(
+    let mut result = translate_image(
         bgra_in,
         width,
         height,
         &translator,
         cache_dir,
         &Token::default(),
-    )
+    );
+    // 公开接口兼容失败时返回原图的约定。内部窗口持有原图，无需复制。
+    if !result.ok {
+        if let Some(src) = image_pixels(bgra_in, width, height) {
+            result.bgra_out = src.to_vec();
+        }
+    }
+    result
+}
+
+fn image_pixels(bgra: &[u8], width: i32, height: i32) -> Option<&[u8]> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    bgra.get(..len)
 }
 
 pub(crate) fn translate_image(
@@ -1165,22 +1193,11 @@ pub(crate) fn translate_image(
     if token.cancelled() {
         return cancelled();
     }
-    if width <= 0 || height <= 0 {
-        return SnipResult::fail(width, height, Vec::new(), "无效图像尺寸");
-    }
-    let img_bytes = (width as usize) * (height as usize) * 4;
-    if bgra_in.len() < img_bytes {
-        return SnipResult::fail(width, height, Vec::new(), "无效图像尺寸");
-    }
-    let mut bgra_out = bgra_in[..img_bytes].to_vec();
-
-    let lines = match run_winrt_ocr(&bgra_in[..img_bytes], width, height) {
-        Ok(l) => l,
-        Err(err) => return SnipResult::fail(width, height, bgra_out, &err),
+    let lines = match snip_ocr_lines_task(bgra_in, width, height, token) {
+        Ok(lines) => lines,
+        Err(_) if token.cancelled() => return cancelled(),
+        Err(err) => return SnipResult::fail(width, height, Vec::new(), &err),
     };
-    if lines.is_empty() {
-        return SnipResult::fail(width, height, bgra_out, "未识别到文本");
-    }
 
     if token.cancelled() {
         return cancelled();
@@ -1188,14 +1205,16 @@ pub(crate) fn translate_image(
     let mut blks = group_lines(&lines);
     let need_cnt = blks.iter().filter(|b| !b.skip_translate).count();
     if need_cnt == 0 {
-        return SnipResult::fail(width, height, bgra_out, "未检测到需要翻译的英文文本");
+        return SnipResult::fail(width, height, Vec::new(), "未检测到需要翻译的英文文本");
     }
 
     translate_blocks(&mut blks, translator, cache_dir, token);
     if token.cancelled() {
         return cancelled();
     }
-    render_blocks(&bgra_in[..img_bytes], &mut bgra_out, width, height, &blks);
+    let Some(bgra_out) = render_blocks(bgra_in, width, height, &blks) else {
+        return SnipResult::fail(width, height, Vec::new(), "绘制译图失败，已保留原图");
+    };
 
     SnipResult {
         ok: true,
@@ -1206,19 +1225,19 @@ pub(crate) fn translate_image(
         en_text: join_block_texts(&blks, false),
         err: String::new(),
         lines,
-        blocks: blks.iter().map(SnipBlock::from).collect(),
+        blocks: blks.into_iter().map(SnipBlock::from).collect(),
     }
 }
 
-impl From<&TextBlock> for SnipBlock {
-    fn from(b: &TextBlock) -> Self {
+impl From<TextBlock> for SnipBlock {
+    fn from(b: TextBlock) -> Self {
         Self {
             x: b.x,
             y: b.y,
             w: b.w,
             h: b.h,
-            en: b.en.clone(),
-            zh: b.zh.clone(),
+            en: b.en,
+            zh: b.zh,
             skip_translate: b.skip_translate,
         }
     }
@@ -1226,14 +1245,17 @@ impl From<&TextBlock> for SnipBlock {
 
 /// 只做 OCR 不翻译：贴图首次进入选字模式时懒加载行框用
 pub fn snip_ocr_lines(bgra: &[u8], width: i32, height: i32) -> Result<Vec<OcrLine>, String> {
-    if width <= 0 || height <= 0 {
-        return Err("无效图像尺寸".to_string());
-    }
-    let img_bytes = (width as usize) * (height as usize) * 4;
-    if bgra.len() < img_bytes {
-        return Err("无效图像尺寸".to_string());
-    }
-    let lines = run_winrt_ocr(&bgra[..img_bytes], width, height)?;
+    snip_ocr_lines_task(bgra, width, height, &Token::default())
+}
+
+pub(crate) fn snip_ocr_lines_task(
+    bgra: &[u8],
+    width: i32,
+    height: i32,
+    token: &Token,
+) -> Result<Vec<OcrLine>, String> {
+    let src = image_pixels(bgra, width, height).ok_or("无效图像尺寸")?;
+    let lines = run_winrt_ocr(src, width, height, token)?;
     if lines.is_empty() {
         return Err("未识别到文本".to_string());
     }
@@ -1345,13 +1367,39 @@ mod tests {
             en: "Settings".into(),
             zh: "系统设置".into(),
         }];
-        let mut bgra_out = vec![0u8; bgra_in.len()];
-        render_blocks(&bgra_in, &mut bgra_out, w, h, &blks);
+        let bgra_out = render_blocks(&bgra_in, w, h, &blks).unwrap();
 
         // 确认原区域像素已按背景色擦除并绘制了中文，且框外远端背景保持不变
         assert_ne!(bgra_out, bgra_in);
         let corner = &bgra_out[0..4];
         assert_eq!(corner[0..3], [120, 40, 20]);
+    }
+
+    #[test]
+    fn invalid_and_cancelled_images_skip_recognition() {
+        let token = Token::default();
+        assert!(image_pixels(&[0; 3], 1, 1).is_none());
+        assert!(image_pixels(&[], i32::MAX, i32::MAX).is_none());
+        assert_eq!(image_pixels(&[1; 5], 1, 1).unwrap(), &[1; 4]);
+        token.cancel();
+        assert_eq!(
+            snip_ocr_lines_task(&[0; 4], 1, 1, &token).unwrap_err(),
+            "已取消识别"
+        );
+        let res = translate_image(&[0; 4], 1, 1, &Translator::default(), "", &token);
+        assert!(!res.ok && res.bgra_out.is_empty());
+    }
+
+    #[test]
+    #[ignore = "需要 Windows OCR，单独测量 4K 空白图峰值工作集"]
+    fn blank_4k_capture_keeps_original() {
+        let (width, height) = (3840, 2160);
+        let input = vec![255; (width * height * 4) as usize];
+        let result = snip_translate(&input, width, height, "", "", "", "", "", "", "");
+        assert!(!result.ok);
+        assert!(result.err.contains("未识别到文本"), "{}", result.err);
+        assert_eq!(result.bgra_out.len(), input.len());
+        assert!(result.bgra_out == input);
     }
 
     #[test]
@@ -1377,8 +1425,7 @@ mod tests {
             en: "test".into(),
             zh: "Hello Windows".into(),
         };
-        let mut output = vec![0; input.len()];
-        render_blocks(&input, &mut output, w as i32, h as i32, &[block]);
+        let output = render_blocks(&input, w as i32, h as i32, &[block]).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..2 {
             let tx = tx.clone();

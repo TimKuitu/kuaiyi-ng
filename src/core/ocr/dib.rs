@@ -63,9 +63,6 @@ impl Surface {
     pub(super) fn dc(&self) -> HDC {
         self.dc
     }
-    pub(super) fn len(&self) -> usize {
-        self.len
-    }
 
     pub(super) fn write(&mut self, src: &[u8]) -> Option<()> {
         if src.len() < self.len {
@@ -78,18 +75,14 @@ impl Surface {
         Some(())
     }
 
-    pub(super) fn read(&self, out: &mut [u8]) -> Option<()> {
-        if out.len() < self.len {
-            return None;
-        }
-        // SAFETY: 必须等 GDI 批次完成后才能读回像素。
+    pub(super) fn read(&self) -> Option<Vec<u8>> {
+        // SAFETY: 同线程完成 GDI 批次后，位图仍由 Surface 持有。仅在这里分配输出。
         unsafe {
             if GdiFlush() == 0 {
                 return None;
             }
-            copy_nonoverlapping(self.pixels, out.as_mut_ptr(), self.len);
+            Some(std::slice::from_raw_parts(self.pixels, self.len).to_vec())
         }
-        Some(())
     }
 }
 
@@ -119,9 +112,7 @@ mod tests {
         let pixels = [10, 20, 30, 255, 90, 80, 70, 0];
         assert!(s.write(&pixels[..4]).is_none());
         s.write(&pixels).unwrap();
-        let mut out = [0; 8];
-        assert!(s.read(&mut out[..4]).is_none());
-        s.read(&mut out).unwrap();
+        let out = s.read().unwrap();
         assert_eq!(out, pixels);
         assert!(super::super::upscale_bgra_2x(&pixels, 1, 2).is_some());
     }

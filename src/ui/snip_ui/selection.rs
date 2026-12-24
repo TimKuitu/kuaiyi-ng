@@ -173,7 +173,7 @@ fn request_lines(hwnd: HWND, w: i32, h: i32, bgra: Frame, kind: u8) {
     let main = SNIP_MGR.with(|m| m.borrow().cfg.hwnd_main as usize);
     if main != 0
         && runtime::submit(Key::Lines(target), move |token| {
-            let (lines, err) = match crate::core::ocr::snip_ocr_lines(&bgra, w, h) {
+            let (lines, err) = match crate::core::ocr::snip_ocr_lines_task(&bgra, w, h, &token) {
                 Ok(lines) => (lines, String::new()),
                 Err(err) => (Vec::new(), err),
             };
