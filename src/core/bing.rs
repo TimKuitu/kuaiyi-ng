@@ -136,7 +136,21 @@ fn clear_session_cache() {
     sess.tick = 0;
 }
 
-fn ttranslate(text: &str, from: &str, to: &str) -> Option<String> {
+fn translated_text(resp: &str, with_pinyin: bool) -> Option<String> {
+    let mut text = json_str(resp, "[0].translations[0].text")?;
+    // OCR 按换行回填文字框。额外的拼音行会让整批结果无法对齐。
+    if with_pinyin {
+        if let Some(pin) =
+            json_str(resp, "[0].translations[0].transliteration.text").filter(|s| !s.is_empty())
+        {
+            text.push_str("\n拼音：");
+            text.push_str(&pin);
+        }
+    }
+    Some(text)
+}
+
+fn ttranslate(text: &str, from: &str, to: &str, with_pinyin: bool) -> Option<String> {
     let enc = urlencode(text);
     for attempt in 0..2 {
         let (ig, iid, token, key) = refresh_session()?;
@@ -157,12 +171,7 @@ fn ttranslate(text: &str, from: &str, to: &str) -> Option<String> {
             return None;
         };
 
-        if let Some(trans) = json_str(&resp, "[0].translations[0].text") {
-            let pin =
-                json_str(&resp, "[0].translations[0].transliteration.text").unwrap_or_default();
-            if !pin.is_empty() && to == "zh-Hans" {
-                return Some(format!("{trans}\n拼音：{pin}"));
-            }
+        if let Some(trans) = translated_text(&resp, with_pinyin) {
             return Some(trans);
         }
 
@@ -381,14 +390,14 @@ pub fn translate_bing_ex(utf8_text: &str, mode: i32, no_dict: bool) -> Option<St
 
     if !no_dict && is_plain_word(trimmed) && to == "zh-Hans" {
         if let Some(mut dict_out) = dict_lookup(trimmed) {
-            if let Some(tr) = ttranslate(trimmed, from, to) {
+            if let Some(tr) = ttranslate(trimmed, from, to, true) {
                 dict_out.push_str("\n译：");
                 dict_out.push_str(&tr);
             }
             return Some(dict_out);
         }
     }
-    ttranslate(trimmed, from, to)
+    ttranslate(trimmed, from, to, !no_dict && to == "zh-Hans")
 }
 
 /// 必应翻译默认入口（含英文单词词典增强）
@@ -402,6 +411,16 @@ pub use super::translation::{translate_chain, translate_chain_ex};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plain_mode_keeps_batch_alignment_without_pinyin() {
+        let response = r#"[{"translations":[{"text":"文件\n打开","transliteration":{"text":"wénjiàn\ndǎkāi"}}]}]"#;
+        assert_eq!(translated_text(response, false).unwrap(), "文件\n打开");
+        assert_eq!(
+            translated_text(response, true).unwrap(),
+            "文件\n打开\n拼音：wénjiàn\ndǎkāi"
+        );
+    }
+
     #[test]
     fn test_html_unescape_and_dict_meta_parser() {
         assert_eq!(
