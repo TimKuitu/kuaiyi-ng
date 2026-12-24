@@ -1,7 +1,8 @@
+use crate::core::{atomic_file, log::log_write};
 use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
     time::SystemTime,
@@ -27,6 +28,7 @@ struct OcrCache {
     dir: PathBuf,
     file_path: PathBuf,
     mtime: Option<SystemTime>,
+    needs_newline: bool,
     auto_count: usize,
     nodes: Vec<Option<CacheNode>>,
     free_slots: Vec<usize>,
@@ -41,6 +43,7 @@ static OCR_CACHE: LazyLock<Mutex<OcrCache>> = LazyLock::new(|| {
         dir: PathBuf::new(),
         file_path: PathBuf::new(),
         mtime: None,
+        needs_newline: false,
         auto_count: 0,
         nodes: Vec::new(),
         free_slots: Vec::new(),
@@ -98,6 +101,8 @@ impl OcrCache {
         self.head = None;
         self.tail = None;
         self.auto_count = 0;
+        self.needs_newline = false;
+        self.mtime = None;
     }
 
     fn unlink(&mut self, idx: usize) {
@@ -187,32 +192,21 @@ impl OcrCache {
         }
     }
 
-    fn update_mtime(&mut self) {
-        self.mtime = fs::metadata(&self.file_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
-    }
-
-    fn rewrite_file(&mut self) {
-        if self.file_path.as_os_str().is_empty() {
-            return;
-        }
+    fn rewrite_file(&self) -> io::Result<()> {
         let mut out = String::from(OCR_CACHE_HEADER);
-        let mut cur = self.head;
+        // 读取时依次推到表头，磁盘必须从最旧写到最新。
+        let mut cur = self.tail;
         while let Some(idx) = cur {
-            let Some(node) = &self.nodes[idx] else {
-                break;
-            };
+            let node = self.nodes[idx]
+                .as_ref()
+                .ok_or_else(|| io::Error::other("缓存索引异常"))?;
             if node.locked {
-                out.push_str(&format!("*\t{}\t{}\r\n", node.raw_en, node.zh));
-            } else {
-                out.push_str(&format!("{}\t{}\r\n", node.raw_en, node.zh));
+                out.push_str("*\t");
             }
-            cur = node.next;
+            push_line(&mut out, &node.raw_en, &node.zh);
+            cur = node.prev;
         }
-        if fs::write(&self.file_path, out.as_bytes()).is_ok() {
-            self.update_mtime();
-        }
+        atomic_file::replace(&self.file_path, |file| file.write_all(out.as_bytes()))
     }
 
     fn load_dir(&mut self, cache_dir: &Path) {
@@ -228,8 +222,14 @@ impl OcrCache {
             self.mtime = None;
         }
 
-        let Ok(meta) = fs::metadata(&self.file_path) else {
-            return;
+        let meta = match fs::metadata(&self.file_path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                // 手动删除即清空。无法读取时禁止在未知文件上追加或重写。
+                self.clear();
+                self.inited = err.kind() == io::ErrorKind::NotFound;
+                return;
+            }
         };
         let cur_mtime = meta.modified().ok();
         if !dir_changed && self.mtime.is_some() && cur_mtime == self.mtime {
@@ -238,6 +238,7 @@ impl OcrCache {
 
         self.clear();
         if let Ok(content) = fs::read_to_string(&self.file_path) {
+            self.needs_newline = !content.is_empty() && !content.ends_with('\n');
             for raw_line in content.lines() {
                 let mut line = raw_line.trim_end_matches('\r');
                 if let Some(stripped) = line.strip_prefix('\u{FEFF}') {
@@ -259,7 +260,12 @@ impl OcrCache {
                 }
                 self.insert_mem(en, zh, locked);
             }
+        } else {
+            self.inited = false;
+            log_write("OCR", "记忆库读取失败，保留原文件");
+            return;
         }
+        self.trim_oldest();
         self.mtime = cur_mtime;
     }
 
@@ -283,70 +289,70 @@ impl OcrCache {
         Some(zh)
     }
 
-    fn put(&mut self, en: &str, zh: &str) {
-        if !self.inited || !can_cache_pair(en, zh) {
-            return;
-        }
-        let key = normalize_cache_key(en);
-        if key.is_empty() {
-            return;
-        }
-        if let Some(&idx) = self.map.get(&key) {
-            let need_rewrite = if let Some(ex) = &mut self.nodes[idx] {
-                if !ex.locked && ex.zh != zh {
-                    ex.zh = zh.to_string();
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if need_rewrite {
-                self.unlink(idx);
-                self.push_front(idx);
-                self.rewrite_file();
+    fn trim_oldest(&mut self) {
+        let mut cur = self.tail;
+        while self.auto_count > OCR_CACHE_MAX {
+            let Some(idx) = cur else { break };
+            let Some(node) = &self.nodes[idx] else { break };
+            cur = node.prev;
+            if node.locked {
+                continue;
             }
-            return;
-        }
-
-        self.insert_mem(en, zh, false);
-        if self.auto_count > OCR_CACHE_MAX {
-            // 从尾部淘汰最久未用的非锁定条目
-            let mut cur = self.tail;
-            while let Some(v_idx) = cur {
-                let (is_locked, prev, vkey) = match &self.nodes[v_idx] {
-                    Some(n) => (n.locked, n.prev, n.key.clone()),
-                    None => break,
-                };
-                if !is_locked {
-                    self.map.remove(&vkey);
-                    self.unlink(v_idx);
-                    self.nodes[v_idx] = None;
-                    self.free_slots.push(v_idx);
-                    self.auto_count -= 1;
-                    break;
-                }
-                cur = prev;
-            }
-            self.rewrite_file();
-        } else if !self.file_path.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(&self.dir);
-            let is_new = !self.file_path.exists();
-            if let Ok(mut f) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.file_path)
-            {
-                if is_new {
-                    let _ = f.write_all(OCR_CACHE_HEADER.as_bytes());
-                }
-                let _ = f.write_all(format!("{en}\t{zh}\r\n").as_bytes());
-                drop(f);
-                self.update_mtime();
-            }
+            self.map.remove(&node.key);
+            self.unlink(idx);
+            self.nodes[idx] = None;
+            self.free_slots.push(idx);
+            self.auto_count -= 1;
         }
     }
+
+    // 同一张图只提交一次。更新或淘汰时原子替换，纯新增时合并追加。
+    fn put_many<'a>(&mut self, pairs: impl Iterator<Item = (&'a str, &'a str)>) -> io::Result<()> {
+        if !self.inited {
+            return Ok(());
+        }
+        let mut added = String::new();
+        let mut rewrite = false;
+        for (en, zh) in pairs {
+            if !can_cache_pair(en, zh) {
+                continue;
+            }
+            let key = normalize_cache_key(en);
+            if let Some(node) = self.map.get(&key).and_then(|&i| self.nodes[i].as_ref()) {
+                if node.locked || node.zh == zh {
+                    continue;
+                }
+                rewrite = true;
+            } else if !rewrite {
+                if added.is_empty() && self.needs_newline {
+                    added.push_str("\r\n");
+                }
+                push_line(&mut added, en, zh);
+            }
+            self.insert_mem(en, zh, false);
+        }
+        if !rewrite && added.is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.dir)?;
+        if rewrite || self.auto_count > OCR_CACHE_MAX || self.mtime.is_none() {
+            self.trim_oldest();
+            self.rewrite_file()?;
+        } else {
+            let mut file = OpenOptions::new().append(true).open(&self.file_path)?;
+            file.write_all(added.as_bytes())?;
+        }
+        self.needs_newline = false;
+        self.mtime = fs::metadata(&self.file_path)?.modified().ok();
+        Ok(())
+    }
+}
+
+fn push_line(out: &mut String, en: &str, zh: &str) {
+    out.push_str(en);
+    out.push('\t');
+    out.push_str(zh);
+    out.push_str("\r\n");
 }
 
 /// 每次操作确认目录归属。网络请求期间不持有缓存锁。
@@ -378,8 +384,15 @@ impl<'a> CacheSession<'a> {
         self.with_cache(|c| c.lookup(en)).flatten()
     }
 
-    pub(super) fn put(&self, en: &str, zh: &str) {
-        self.with_cache(|c| c.put(en, zh));
+    pub(super) fn put_many<'b>(&self, pairs: impl Iterator<Item = (&'b str, &'b str)>) {
+        self.with_cache(|cache| {
+            // 翻译期间用户可能改过校对词条。
+            cache.load_dir(self.0);
+            if cache.put_many(pairs).is_err() {
+                cache.inited = false;
+                log_write("OCR", "记忆库写入失败，下次重新读取");
+            }
+        });
     }
 }
 
@@ -387,6 +400,60 @@ impl<'a> CacheSession<'a> {
 mod tests {
     use super::*;
     static LOCK: Mutex<()> = Mutex::new(());
+    #[test]
+    fn full_batch_preserves_locked_and_recent_items_across_restarts() {
+        let _guard = LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("ky-cache-batch-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ocr_cache.txt");
+        let mut content = String::from("*\tFile\t校对\r\n");
+        for i in 0..OCR_CACHE_MAX {
+            push_line(&mut content, &format!("item {i}"), "旧");
+        }
+        fs::write(&file, content).unwrap();
+        let mut cache = OCR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.load_dir(&dir);
+        assert!(cache.lookup("item 0").is_some());
+        cache
+            .put_many([("File", "覆盖"), ("New", "新"), ("Next", "下一个")].into_iter())
+            .unwrap();
+        cache.inited = false;
+        cache.load_dir(&dir);
+        cache.put_many([("Last", "末尾")].into_iter()).unwrap();
+        assert_eq!(cache.auto_count, OCR_CACHE_MAX);
+        assert_eq!(cache.lookup("File").as_deref(), Some("校对"));
+        assert!(cache.lookup("item 0").is_some());
+        for key in ["item 1", "item 2", "item 3"] {
+            assert!(cache.lookup(key).is_none());
+        }
+        for key in ["Next", "New", "Last"] {
+            assert!(cache.lookup(key).is_some());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn respects_external_edits_deletion_and_unreadable_content() {
+        let _guard = LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("ky-cache-edit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ocr_cache.txt");
+        let cache = CacheSession::open(dir.to_str().unwrap());
+        fs::write(&file, "*\tFile\t校对").unwrap();
+        cache.put_many([("File", "自动"), ("New", "新")].into_iter());
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "*\tFile\t校对\r\nNew\t新\r\n"
+        );
+        fs::remove_file(&file).unwrap();
+        let cache = CacheSession::open(dir.to_str().unwrap());
+        assert!(cache.lookup("File").is_none());
+        fs::write(&file, [0xffu8, 0xfe]).unwrap();
+        cache.put_many([("New", "新")].into_iter());
+        assert_eq!(fs::read(&file).unwrap(), [0xffu8, 0xfe]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn separate_cache_sessions_do_not_mix_directories() {
         let _guard = LOCK.lock().unwrap();
@@ -403,14 +470,14 @@ mod tests {
         fs::create_dir_all(&left).unwrap();
         fs::create_dir_all(&right).unwrap();
         let a = CacheSession::open(left.to_str().unwrap());
-        a.put("File", "文件");
+        a.put_many([("File", "文件")].into_iter());
         let b = CacheSession::open(right.to_str().unwrap());
         assert_eq!(b.lookup("File"), None);
-        b.put("File", "档案");
+        b.put_many([("File", "档案")].into_iter());
         assert_eq!(a.lookup("File").as_deref(), Some("文件"));
         let disabled = CacheSession::open("");
         assert_eq!(disabled.lookup("File"), None);
-        disabled.put("File", "禁用");
+        disabled.put_many([("File", "禁用")].into_iter());
         assert_eq!(a.lookup("File").as_deref(), Some("文件"));
         assert_eq!(b.lookup("File").as_deref(), Some("档案"));
         fs::remove_dir_all(base).unwrap();
@@ -435,11 +502,11 @@ mod tests {
             assert_eq!(cache.lookup("edit"), Some("编辑".to_string()));
 
             // 锁定条目不允许被普通写入覆盖
-            cache.put("File", "档案");
+            cache.put_many([("File", "档案")].into_iter()).unwrap();
             assert_eq!(cache.lookup("File"), Some("文件(校对)".to_string()));
 
             // 非锁定条目允许追加写入并落盘
-            cache.put("Settings", "设置");
+            cache.put_many([("Settings", "设置")].into_iter()).unwrap();
             assert_eq!(cache.lookup("SETTINGS"), Some("设置".to_string()));
         }
 

@@ -78,8 +78,11 @@ pub(super) fn translate_blocks(
             if lines.len() == miss.len() {
                 for (&bi, &zh_line) in miss.iter().zip(lines.iter()) {
                     blks[bi].zh = zh_line.to_string();
-                    cache.put(&blks[bi].en, &blks[bi].zh);
                 }
+                cache.put_many(
+                    miss.iter()
+                        .map(|&i| (blks[i].en.as_str(), blks[i].zh.as_str())),
+                );
                 return;
             }
         }
@@ -122,10 +125,13 @@ pub(super) fn translate_blocks(
             .take()
         {
             blks[bi].zh = zh;
-            cache.put(&blks[bi].en, &blks[bi].zh);
         } else {
             // 网络失败时仅在本次显示原文，后续请求仍可重试。
             blks[bi].zh = blks[bi].en.clone();
         }
     }
+    cache.put_many(
+        miss.iter()
+            .map(|&i| (blks[i].en.as_str(), blks[i].zh.as_str())),
+    );
 }
