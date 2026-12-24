@@ -4,7 +4,7 @@
 //! - 传输：`q` 仅做一次 URL 编码随表单发送（多编一次必报 `54001 Invalid Sign`）
 
 use crate::core::http::http_post;
-use crate::core::json::json_str;
+use crate::core::json::{join_array_strings, json_str};
 use crate::core::log::log_write;
 use crate::core::md5::md5_hex;
 use crate::core::str_util::{has_cjk, urlencode};
@@ -12,6 +12,7 @@ use crate::core::win32::GetTickCount;
 use crate::core::{set_error, FY_EN2ZH, FY_ZH2EN};
 
 const BAIDU_API: &str = "https://fanyi-api.baidu.com/api/trans/vip/translate";
+pub(super) const MAX_QUERY_BYTES: usize = 6000;
 
 /// 调用百度翻译开放平台接口
 pub fn translate_baidu(
@@ -48,7 +49,7 @@ pub fn translate_baidu_with_salt(
         set_error("百度密钥为空");
         return None;
     }
-    if utf8_text.len() > 6000 {
+    if utf8_text.len() > MAX_QUERY_BYTES {
         set_error("文本超过百度接口 6000 字节上限");
         return None;
     }
@@ -109,20 +110,14 @@ pub fn translate_baidu_with_salt(
         }
     }
 
-    let mut segments = Vec::new();
-    for i in 0..32 {
-        let path = format!("trans_result[{i}].dst");
-        let Some(dst) = json_str(&resp, &path) else {
-            break;
-        };
-        segments.push(dst);
-    }
-    if segments.is_empty() {
+    let Some((text, count)) = join_array_strings(&resp, "trans_result", "dst")
+        .filter(|(text, _)| !text.trim().is_empty())
+    else {
         set_error("百度返回内容解析失败");
         return None;
-    }
-    log_write("百度", &format!("解析出 {} 段", segments.len()));
-    Some(segments.join("\n"))
+    };
+    log_write("百度", &format!("解析出 {count} 段"));
+    Some(text)
 }
 
 #[cfg(test)]

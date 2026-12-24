@@ -60,7 +60,7 @@ fn parse_jstring(j: &mut Jctx<'_>) -> Option<String> {
         let b = j.bytes[j.pos];
         if b == b'"' {
             j.pos += 1;
-            return Some(String::from_utf8_lossy(&raw_bytes).into_owned());
+            return String::from_utf8(raw_bytes).ok();
         }
         if b == b'\\' {
             j.pos += 1;
@@ -329,6 +329,36 @@ pub fn json_str(json: &str, path: &str) -> Option<String> {
     parse_jstring(&mut j)
 }
 
+/// 按顺序读取对象数组中的字符串字段。每项限定在自己的边界内，缺项时拒绝整批。
+pub(super) fn join_array_strings(json: &str, path: &str, field: &str) -> Option<(String, usize)> {
+    let mut j = Jctx::new(json);
+    if !walk_path(&mut j, path) || j.peek() != Some(b'[') {
+        return None;
+    }
+    j.pos += 1;
+    let mut out = String::new();
+    let mut count = 0;
+    loop {
+        j.skip_ws();
+        let start = j.pos;
+        if j.peek() != Some(b'{') || !skip_value(&mut j) {
+            return None;
+        }
+        let value = json_str(json.get(start..j.pos)?, field)?;
+        if count > 0 {
+            out.push('\n');
+        }
+        out.push_str(&value);
+        count += 1;
+        j.skip_ws();
+        match j.peek()? {
+            b',' => j.pos += 1,
+            b']' => return Some((out, count)),
+            _ => return None,
+        }
+    }
+}
+
 /// 按路径从 JSON 中读取数值
 pub fn json_num(json: &str, path: &str) -> Option<f64> {
     if json.is_empty() || path.is_empty() {
@@ -404,6 +434,38 @@ mod tests {
             json_str(openai_resp, "choices[0].message.content"),
             Some("\"quoted\"\\path".to_string())
         );
+    }
+
+    #[test]
+    fn reads_all_segments_and_rejects_partial_arrays() {
+        let entries = (0..96)
+            .map(|i| format!(r#"{{"src":"}}],\"","other":{{"dst":1}},"dst":"段{i}\uD83D\uDE00"}}"#))
+            .collect::<Vec<_>>();
+        let read = |items: &str| {
+            join_array_strings(
+                &format!(r#"{{"trans_result": [ {items} ]}}"#),
+                "trans_result",
+                "dst",
+            )
+        };
+        let (text, count) = read(&entries.join(", ")).unwrap();
+        assert_eq!(count, 96);
+        assert_eq!(
+            text,
+            (0..96)
+                .map(|i| format!("段{i}😀"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        for bad in [
+            "",
+            r#"{"dst":"a"},{}"#,
+            r#"{"dst":"a"},{"dst":0}"#,
+            r#"{"dst":"a"},"#,
+            r#"{"dst":"a""#,
+        ] {
+            assert_eq!(read(bad), None);
+        }
     }
 
     #[test]
