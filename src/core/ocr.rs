@@ -318,15 +318,6 @@ impl ComPtr {
     fn as_ptr(&self) -> *mut c_void {
         self.0
     }
-
-    fn add_ref_clone(&self) -> Self {
-        // SAFETY: self.0 为非空 COM 接口指针，首字段是指向 FyIInspectableVtbl 的虚表指针
-        unsafe {
-            let vtbl = *(self.0 as *const *const FyIInspectableVtbl);
-            ((*vtbl).add_ref)(self.0);
-        }
-        Self(self.0)
-    }
 }
 
 impl Drop for ComPtr {
@@ -763,7 +754,22 @@ fn recognize_lines_with_engine(
         thread::sleep(Duration::from_millis(if tries < 20 { 1 } else { 5 }));
     }
     if status != 1 {
-        return Err("OCR 识别超时或失败".to_string());
+        // SAFETY: 查询的仍是本次操作的 IAsyncInfo。
+        unsafe {
+            let vtbl = *(async_info.as_ptr() as *const *const FyIAsyncInfoVtbl);
+            if status == 0 {
+                let _ = ((*vtbl).cancel)(async_info.as_ptr());
+                return Err("OCR 识别超时".into());
+            }
+            if status == 2 {
+                return Err("已取消识别".into());
+            }
+            let mut error = 0;
+            if succeeded(((*vtbl).get_error_code)(async_info.as_ptr(), &mut error)) {
+                return Err(format!("OCR 识别失败（0x{error:08X}）"));
+            }
+        }
+        return Err("OCR 识别失败".into());
     }
 
     let mut ocr_res_raw: *mut c_void = null_mut();
@@ -973,32 +979,23 @@ fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32, token: &Token) -> Result<Vec<OcrLi
     if token.cancelled() {
         return Err("已取消识别".into());
     }
-    let (ocr_engine, zh_engine, buf_factory, sb_statics, p_ro_init, p_ro_uninit, p_buf, p_del) = {
-        let mut ctx = OCR_CTX.lock().unwrap_or_else(|e| e.into_inner());
-        init_ocr_ctx_locked(&mut ctx)?;
-        (
-            ctx.ocr_engine
-                .as_ref()
-                .map(ComPtr::add_ref_clone)
-                .ok_or_else(|| "OCR 引擎未就绪".to_string())?,
-            ctx.zh_engine.as_ref().map(ComPtr::add_ref_clone),
-            ctx.buf_factory
-                .as_ref()
-                .map(ComPtr::add_ref_clone)
-                .ok_or_else(|| "BufferFactory 未就绪".to_string())?,
-            ctx.sb_statics
-                .as_ref()
-                .map(ComPtr::add_ref_clone)
-                .ok_or_else(|| "SoftwareBitmapStatics 未就绪".to_string())?,
-            ctx.p_ro_init
-                .ok_or_else(|| "RoInitialize 缺失".to_string())?,
-            ctx.p_ro_uninit,
-            ctx.p_win_str_buf
-                .ok_or_else(|| "WindowsGetStringRawBuffer 缺失".to_string())?,
-            ctx.p_win_str_del
-                .ok_or_else(|| "WindowsDeleteString 缺失".to_string())?,
-        )
-    };
+    // 同一 Windows OCR 引擎并发识别会中止其中一个任务（0x80004004）。
+    // 两个工作队列仅互斥使用引擎，后续联网、缓存和绘制均在锁外进行。
+    let mut ctx = OCR_CTX.lock().unwrap_or_else(|e| e.into_inner());
+    if token.cancelled() {
+        return Err("已取消识别".into());
+    }
+    init_ocr_ctx_locked(&mut ctx)?;
+    let ocr_engine = ctx.ocr_engine.as_ref().ok_or("OCR 引擎未就绪")?;
+    let buf_factory = ctx.buf_factory.as_ref().ok_or("BufferFactory 未就绪")?;
+    let sb_statics = ctx
+        .sb_statics
+        .as_ref()
+        .ok_or("SoftwareBitmapStatics 未就绪")?;
+    let p_ro_init = ctx.p_ro_init.ok_or("RoInitialize 缺失")?;
+    let p_ro_uninit = ctx.p_ro_uninit;
+    let p_buf = ctx.p_win_str_buf.ok_or("WindowsGetStringRawBuffer 缺失")?;
+    let p_del = ctx.p_win_str_del.ok_or("WindowsDeleteString 缺失")?;
 
     // SAFETY: 1 = RO_INIT_MULTITHREADED
     let hr_init = unsafe { p_ro_init(1) };
@@ -1094,9 +1091,9 @@ fn run_winrt_ocr(bgra: &[u8], w: i32, h: i32, token: &Token) -> Result<Vec<OcrLi
     // CreateCopyFromBuffer 已独立持有图像，识别时不再保留中转缓冲。
     drop(byte_acc);
     drop(buf);
-    let mut lines = recognize_lines_with_engine(&ocr_engine, &sb, inv_scale, p_buf, p_del, token)?;
+    let mut lines = recognize_lines_with_engine(ocr_engine, &sb, inv_scale, p_buf, p_del, token)?;
 
-    if let Some(ref zh_eng) = zh_engine {
+    if let Some(zh_eng) = &ctx.zh_engine {
         if let Ok(mut zh_lines) =
             recognize_lines_with_engine(zh_eng, &sb, inv_scale, p_buf, p_del, token)
         {
@@ -1428,21 +1425,23 @@ mod tests {
         let output = render_blocks(&input, w as i32, h as i32, &[block]).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..2 {
-            let tx = tx.clone();
-            let image = output.clone();
-            assert!(crate::runtime::submit(
-                crate::runtime::Key::Lines(1),
-                move |_| {
+            // 模拟贴图选字与整图识别同时开始，连续两轮复用原来的工作线程。
+            for key in [crate::runtime::Key::Lines(1), crate::runtime::Key::Image(1)] {
+                let tx = tx.clone();
+                let image = output.clone();
+                assert!(crate::runtime::submit(key, move |_| {
                     tx.send(snip_ocr_lines(&image, w as i32, h as i32)).unwrap();
-                }
-            ));
-            let lines = rx.recv_timeout(Duration::from_secs(15)).unwrap().unwrap();
-            assert!(
-                lines
-                    .iter()
-                    .any(|l| l.text.to_lowercase().contains("windows")),
-                "{lines:?}"
-            );
+                }));
+            }
+            for _ in 0..2 {
+                let lines = rx.recv_timeout(Duration::from_secs(15)).unwrap().unwrap();
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.text.to_lowercase().contains("windows")),
+                    "{lines:?}"
+                );
+            }
         }
     }
 }
