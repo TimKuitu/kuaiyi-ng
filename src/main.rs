@@ -182,6 +182,7 @@ fn show_main_window(by_hotkey: bool) {
     };
 
     if by_hotkey && clear_on_summon {
+        cancel_main_translation();
         set_input_text("");
         set_result_text("");
         set_main_title_and_hint(Some(APP_TITLE), Some(&cur_set_hint));
@@ -390,6 +391,15 @@ fn sync_snip_cfg_from_rt() {
     }
 }
 
+fn cancel_main_translation() -> bool {
+    if !with_rt(|rt| rt.translation.cancel()).unwrap_or(false) {
+        return false;
+    }
+    runtime::cancel(Key::Main);
+    set_main_translating(false);
+    true
+}
+
 /// 发起后台翻译任务
 fn do_translate(mode: i32) {
     let raw = get_input_text();
@@ -401,6 +411,7 @@ fn do_translate(mode: i32) {
     let Some((hwnd_main, seq, set)) =
         with_rt(|rt| {
             rt.plain_translation = None;
+            rt.result_valid = false;
             (rt.hwnd_main, rt.translation.start(), rt.set.clone())
         })
     else {
@@ -557,8 +568,13 @@ fn perform_copy_action(trigger: CopyTrigger) {
             flash_main_hint(hwnd_main, "复制失败，请稍后重试");
             return;
         }
+        cancel_main_translation();
         set_result_text(&r.name);
-        with_rt(|rt| rt.plain_translation = None);
+        with_rt(|rt| {
+            rt.result_valid = true;
+            rt.last_to_en = true;
+            rt.plain_translation = None;
+        });
         let mut hint = format!("已复制命名：{}", r.name);
         // 复制文本自动保存：追加到 缓存目录\copied.txt，失败不影响复制本身
         if text_auto_save {
@@ -602,6 +618,9 @@ fn browse_history(delta: isize) {
     .flatten();
 
     if let Some(txt) = text_opt {
+        if cancel_main_translation() {
+            set_result_text("");
+        }
         set_input_text(&txt);
         focus_and_select_input();
     }
@@ -782,10 +801,10 @@ fn apply_general_and_trans_settings() {
         set_auto_start_reg(cfg_copy.auto_start, cfg_copy.auto_hide, &exe_path);
     }
 
-    let mut need_hist_reopen = false;
-    if cfg_copy.cache_dir != old_cache && !cfg_copy.cache_dir.trim().is_empty() {
-        let _ = fs::create_dir_all(&cfg_copy.cache_dir);
-        need_hist_reopen = true;
+    let new_history = (cfg_copy.cache_dir != old_cache)
+        .then(|| History::open(&cfg_copy.cache_dir));
+    if matches!(new_history, Some(None)) {
+        show_settings_toast("无法读取新目录的历史记录，已暂停记录", false);
     }
 
     set_main_topmost(cfg_copy.topmost);
@@ -795,11 +814,10 @@ fn apply_general_and_trans_settings() {
 
     let saved = with_rt(|rt| {
         rt.set = cfg_copy.clone();
-        if need_hist_reopen {
-            if let Some(h) = History::open(&rt.set.cache_dir) {
-                rt.hist = Some(h);
-                rt.hist_idx = -1;
-            }
+        if let Some(hist) = new_history {
+            // 目录无效时停止记录，不能继续把新内容写到旧目录。
+            rt.hist = hist;
+            rt.hist_idx = -1;
         }
         rt.set.save_to_cfg(&mut rt.cfg)
     });
@@ -856,9 +874,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
         WM_MAIN_CMD_TRANSLATE => {
             let mode = wp as i32;
             let is_trans_btn = lp == 1;
-            if is_trans_btn && with_rt(|rt| rt.translation.cancel()).unwrap_or(false) {
-                set_main_translating(false);
-                runtime::cancel(Key::Main);
+            if is_trans_btn && cancel_main_translation() {
                 set_result_text("已取消翻译");
             } else {
                 do_translate(mode);
@@ -932,6 +948,11 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
             if let Some(res) = dispatch::take_task::<TransJobResult>(msg, wp, lp) {
                 if with_rt(|rt| rt.translation.finish(res.seq)).unwrap_or(false) {
                     set_main_translating(false);
+                    // 输入在后台请求期间已被改写或清空，过期译文不回填，也不记历史。
+                    if get_input_text().trim() != res.input_trimmed {
+                        set_result_text("");
+                        return 0;
+                    }
                     match res.result {
                         Ok(translation) => {
                             let daily = with_rt(|rt| rt.set.word_fmt == WORD_FMT_DAILY).unwrap_or(false);
@@ -944,11 +965,11 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: L
                             let test_mode = with_rt(|rt| {
                                 rt.last_to_en = res.to_en;
                                 rt.result_valid = true;
-                                rt.plain_translation = Some((res.input_trimmed.clone(), translation.text.clone()));
                                 if let Some(h) = rt.hist.as_mut() {
                                     h.push(&res.input_trimmed);
                                     rt.hist_idx = -1;
                                 }
+                                rt.plain_translation = Some((res.input_trimmed, translation.text));
                                 rt.test_translate
                             })
                             .unwrap_or(false);
