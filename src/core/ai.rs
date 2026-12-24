@@ -64,7 +64,7 @@ pub fn translate_ai(
     let e_text = json_escape(utf8_text);
     let e_model = json_escape(model);
 
-    log_write("AI", &format!("请求 {base_url} 模型={model}"));
+    log_write("AI", &format!("请求 {}字节", utf8_text.len()));
 
     let url = build_ai_url(base_url);
     let body = format!(

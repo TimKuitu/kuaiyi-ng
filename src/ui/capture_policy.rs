@@ -119,8 +119,10 @@ mod tests {
     }
     #[test]
     fn only_query_foreground_when_needed() {
-        let mut policy = CapturePolicy::default();
-        policy.pause_pin_fullscreen = false;
+        let mut policy = CapturePolicy {
+            pause_pin_fullscreen: false,
+            ..Default::default()
+        };
         assert!(policy.allows(|| panic!()));
         policy.pause_fullscreen = true;
         assert!(policy.watching());

@@ -585,7 +585,7 @@ fn perform_copy_action(trigger: CopyTrigger) {
             }
         }
         flash_main_hint(hwnd_main, &hint);
-        log_write("命名", &format!("复制标识符 {}", r.name));
+        log_write("命名", &format!("复制标识符 {}字节", r.name.len()));
     } else {
         let hint = if r.reason.is_empty() {
             "无法生成合法标识符".to_string()

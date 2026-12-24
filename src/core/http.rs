@@ -300,7 +300,7 @@ where
 
 /// 发送 `application/x-www-form-urlencoded` POST 请求
 pub fn http_post(url: &str, referer: Option<&str>, form: &str) -> Option<String> {
-    log_write("HTTP", &format!("POST {url} form={}字节", form.len()));
+    log_write("HTTP", &format!("POST form={}字节", form.len()));
     let ref_str = referer.unwrap_or(url);
     http_post_raw(url, form.as_bytes(), "POST", |host| {
         format!(

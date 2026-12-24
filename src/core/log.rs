@@ -19,11 +19,13 @@ use std::ptr::null_mut;
 use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+#[derive(Default)]
 struct LogState {
     path: Option<PathBuf>,
+    file: Option<fs::File>,
 }
 
-static LOG_MUTEX: LazyLock<Mutex<LogState>> = LazyLock::new(|| Mutex::new(LogState { path: None }));
+static LOG_MUTEX: LazyLock<Mutex<LogState>> = LazyLock::new(|| Mutex::new(LogState::default()));
 
 /// 供异常过滤器无锁读取的日志文件路径（UTF-16 含结尾 `\0`）
 struct CrashPathSlot {
@@ -73,14 +75,6 @@ fn format_timestamp_prefix() -> String {
     )
 }
 
-fn write_line_raw(path: &Path, line: &str) {
-    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
-        return;
-    };
-    let ts = format_timestamp_prefix();
-    let _ = writeln!(file, "{ts}{line}");
-}
-
 fn compute_rotated_path(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
     if let Some(stem) = s.strip_suffix(".log") {
@@ -106,6 +100,8 @@ pub fn log_write(tag: &str, msg: &str) {
 
 impl LogState {
     fn open(&mut self, p: &Path) {
+        // 先释放上一轮日志句柄，再轮换同名文件。
+        self.file = None;
         if p.as_os_str().is_empty() {
             self.path = None;
             return;
@@ -119,17 +115,30 @@ impl LogState {
             let last = compute_rotated_path(p);
             let _ = fs::rename(p, &last);
         }
-        let pb = p.to_path_buf();
-        self.path = Some(pb.clone());
-        write_line_raw(&pb, "==== 会话开始 ====");
+        self.path = Some(p.to_path_buf());
+        self.append("==== 会话开始 ====");
     }
 
-    fn write(&self, tag: &str, msg: &str) {
-        let Some(ref path) = self.path else {
+    fn write(&mut self, tag: &str, msg: &str) {
+        if self.path.is_none() {
             return;
-        };
+        }
         let tag_str = if tag.is_empty() { "log" } else { tag };
-        write_line_raw(path, &format!("[{tag_str}] {msg}"));
+        self.append(&format!("[{tag_str}] {msg}"));
+    }
+
+    // 日志逐行交给系统，不在进程内缓冲。文件暂不可用时下一条重新打开。
+    fn append(&mut self, line: &str) {
+        if self.file.is_none() {
+            let Some(path) = &self.path else { return };
+            self.file = OpenOptions::new().create(true).append(true).open(path).ok();
+        }
+        if let Some(file) = &mut self.file {
+            let record = format!("{}{line}\n", format_timestamp_prefix());
+            if file.write_all(record.as_bytes()).is_err() {
+                self.file = None;
+            }
+        }
     }
 }
 
@@ -320,7 +329,7 @@ mod tests {
 
     #[test]
     fn test_log_rotation_and_multithreaded_writes() {
-        let logger = Mutex::new(LogState { path: None });
+        let logger = Mutex::new(LogState::default());
         let log_open = |path: &Path| logger.lock().unwrap().open(path);
         let log_write = |tag: &str, msg: &str| logger.lock().unwrap().write(tag, msg);
         let dir = std::env::temp_dir().join(format!("ky_rust_log_test_{}", std::process::id()));
@@ -371,6 +380,28 @@ mod tests {
 
         log_open(Path::new(""));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retries_unavailable_log_and_releases_handle_when_disabled() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("ky-log-retry-{}.log", std::process::id()));
+        let lock = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut logger = LogState::default();
+        logger.open(&path);
+        assert!(logger.file.is_none());
+        drop(lock);
+        logger.write("测试", "恢复");
+        assert!(logger.file.is_some());
+        assert!(fs::read_to_string(&path).unwrap().contains("[测试] 恢复"));
+        logger.open(Path::new(""));
+        assert!(logger.file.is_none());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
